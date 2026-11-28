@@ -276,6 +276,29 @@ class D(unittest.TestCase):
         self.assertEqual(len(adv), 1)
         self.assertIn("status=in.(new,drafted,approved_to_send,sent,contacted)", adv[0][1], "approving never drags a booked / won / replied lead back to approved_to_send")
 
+    def test_approved_draft_with_auto_sending_on_is_never_also_sent_by_hand(self):
+        class F(DecisionFake):
+            def __call__(s, method, path, body=None, timeout=30, prefer=None):
+                s.calls.append((method, path, body))
+                if method == "PATCH" and "owner_messages" in path:
+                    return [{"id": "m2", "body": "draft", "ref_table": "outbox", "ref_id": "abcdef12-0000"}]
+                if method == "GET" and "outbox" in path:
+                    return [{"to_ref": "info@coolair.example.ca", "body": "Subject: Hi\n\nHello", "lead_id": "L7", "venture_id": "v-d"}]
+                if method == "GET" and path.startswith("/rest/v1/leads"): return [{"venture_id": "v-d"}]
+                if method == "GET" and path.startswith("/rest/v1/ventures?id="): return [{"slug": "donna"}]
+                return []
+        import hq_mail
+        for ready, held in ((True, False), (False, True)):
+            f = F()
+            with mock.patch.object(hq, "_request", f), mock.patch.object(hq_mail, "configured", return_value=True), \
+                 mock.patch.object(hq_mail, "live", return_value=True), mock.patch.object(hq_mail, "replies_ready", return_value=ready):
+                out = C.apply_decision("m2", True)
+            self.assertIn("sends automatically to info@coolair.example.ca", out)
+            self.assertIn("Don't send it yourself", out)
+            self.assertNotIn("/sent", out, "no manual-send instruction while the bot sends it (it would go out twice)")
+            self.assertNotIn("Hello", out, "the body is not handed over for copying")
+            self.assertEqual("Held for now" in out, held)
+
     def test_owner_sent_keeps_a_won_clients_stage(self):
         calls = []
         def rq(method, path, body=None, timeout=30, prefer=None):

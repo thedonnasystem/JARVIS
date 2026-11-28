@@ -98,6 +98,9 @@ class InboundSources(unittest.TestCase):
         self.assertIn("misses calls on jobs", web["p_summary"])
         self.assertEqual((phone["p_source"], phone["p_phone"], phone["p_booked"]), ("phone_call", "+16135550199", False))
         self.assertFalse(any(o["p_marketing_consent"] for o in out), "a call is never express consent")
+        self.assertEqual(R.retell_items({"RETELL_API_KEY": "k"}, http), [], "no DONNA_AGENT_IDS: nothing pulled (the account also runs clients' agents)")
+        only = R.retell_items({"RETELL_API_KEY": "k", "DONNA_AGENT_IDS": "agent_web, agent_demo"}, http, exclude={"agent_demo"})
+        self.assertEqual([o["p_ref"] for o in only], ["rc-call_1"], "a client agent listed by mistake is still excluded")
         self.assertTrue(web["p_received_at"].startswith("2025-11-26") or web["p_received_at"].startswith("2026-"))
 
     def test_calcom_misses_cancelled_and_no_shows_only(self):
@@ -280,13 +283,15 @@ class InboundSources(unittest.TestCase):
         def http(method, url, headers, body=None):
             if "netlify" in url:
                 raise OSError("down")
-            return [{"call_id": "c9", "call_type": "phone_call", "call_status": "ended", "from_number": "+16135550100",
+            return [{"call_id": "c9", "agent_id": "agent_demo", "call_type": "phone_call", "call_status": "ended", "from_number": "+16135550100",
                      "start_timestamp": int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000) - 3600000,
                      "call_analysis": {"call_summary": "hi"}}]
         def rpc(name, args):
+            if name == "donna_client_agents":
+                return []
             got.append(args)
             return {"new_lead": True, "lead": "L9", "status": "new", "contactable": True}
-        r = R.sync(rpc=rpc, env={"DONNA_INBOUND": "1", "NETLIFY_TOKEN": "t", "NETLIFY_SITE_ID": "s", "RETELL_API_KEY": "k"}, http=http)
+        r = R.sync(rpc=rpc, env={"DONNA_INBOUND": "1", "NETLIFY_TOKEN": "t", "NETLIFY_SITE_ID": "s", "RETELL_API_KEY": "k", "DONNA_AGENT_IDS": "agent_demo"}, http=http)
         self.assertEqual(r["errors"], ["netlify: OSError"])
         self.assertEqual(len(r["new"]), 1)
         self.assertEqual(got[0]["p_ref"], "rc-c9")
@@ -310,6 +315,8 @@ class InboundSources(unittest.TestCase):
     def test_sync_counts_duplicates_and_updates(self):
         answers = iter([{"duplicate": True}, {"new_lead": False, "lead": "L1"}, RuntimeError("refused: bad inbound ref")])
         def rpc(name, args):
+            if name == "donna_client_agents":
+                return []
             a = next(answers)
             if isinstance(a, Exception):
                 raise a

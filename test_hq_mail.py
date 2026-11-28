@@ -6,7 +6,7 @@ from hq_policy import Decision
 GOOD = "Hi\n\nSent by Moe, The Donna System, 1 Main St, Ottawa ON.\nTo stop receiving emails from us, reply \"unsubscribe\"."
 ROW = {"id": "a1", "to_ref": "x@example.com", "body": GOOD, "lead_id": "L1", "agent": "donna-ops", "venture_id": "v1"}
 PROF = {"sender_name": "Moe", "brand": "The Donna System", "mailing_address": "1 Main St, Ottawa ON"}
-ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>"}
+ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>", "DONNA_REPLIES": "1", "MAIL_REPLY_TO": "donna@inbound.example"}
 
 
 class T(unittest.TestCase):
@@ -26,7 +26,7 @@ class T(unittest.TestCase):
         with mock.patch.dict(os.environ, ENV), mock.patch.object(M, "live", return_value=False), mock.patch.object(M, "_post") as p:
             self.assertEqual(M.deliver_approved()["reason"], "not live"); p.assert_not_called()
 
-    def _run(self, decision="allow", posted=True, refused=False, slug="donna", prof=PROF, venture_id="v1", suppressed=(), allowed=(True, True), attest={"ok": True}, channel="email"):
+    def _run(self, decision="allow", posted=True, refused=False, slug="donna", prof=PROF, venture_id="v1", suppressed=(), allowed=(True, True), attest={"ok": True}, channel="email", env=None):
         row = {**ROW, "body": "no footer"} if refused else {**ROW, "venture_id": venture_id}
         row["channel"] = channel
         def get(path):
@@ -39,7 +39,7 @@ class T(unittest.TestCase):
             if path.endswith("/rpc/is_suppressed"): return bool(suppressed)
             if path.endswith("/rpc/outreach_send_allowed"): return {"allowed": answers.pop(0) if answers else False}
             raise AssertionError(path)
-        with mock.patch.dict(os.environ, ENV), mock.patch.object(M, "live", return_value=True), \
+        with mock.patch.dict(os.environ, ENV if env is None else env, clear=env is not None), mock.patch.object(M, "live", return_value=True), \
              mock.patch.object(M, "_get", side_effect=get), mock.patch.object(M.hq, "_request", side_effect=rpc), \
              mock.patch("hq_policy.authorize", return_value=Decision("send_email", decision, "r")), \
              mock.patch.object(M.hq_gatemark, "attest", return_value=attest), \
@@ -69,6 +69,14 @@ class T(unittest.TestCase):
     def test_sends_and_marks(self):
         out, post, mark = self._run()
         self.assertEqual(out["sent"], 1); post.assert_called_once(); mark.assert_called_once()
+
+    def test_donna_email_is_held_until_unsubscribes_can_be_read(self):
+        for missing in ("DONNA_REPLIES", "MAIL_REPLY_TO"):
+            out, post, mark = self._run(env={k: v for k, v in ENV.items() if k != missing})
+            self.assertEqual((out["sent"], out["skipped"], out.get("held_no_replies")), (0, 1, 1), missing); post.assert_not_called(); mark.assert_not_called()
+        out, post, mark = self._run(env={k: v for k, v in ENV.items() if k != "DONNA_REPLIES"}, slug="new-venture",
+                                    prof={"sender_name": "Moe", "brand": "B", "mailing_address": "1 Main St, Ottawa ON"})
+        self.assertEqual(out["sent"], 1, "another venture is not held by Donna's reply poller")
 
     def test_policy_deny_or_ask_skips(self):
         for d in ("deny", "ask_owner"):

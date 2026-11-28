@@ -25,7 +25,7 @@ from hq_policy import Decision  # noqa: E402
 ROOT = pathlib.Path(__file__).parent
 GOOD = "Hi\n\nSent by Moe, The Donna System, 1 Main St, Ottawa ON.\nTo stop receiving emails from us, reply \"unsubscribe\"."
 PROF = {"sender_name": "Moe", "brand": "The Donna System", "mailing_address": "1 Main St, Ottawa ON"}
-ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>"}
+ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>", "DONNA_REPLIES": "1", "MAIL_REPLY_TO": "donna@inbound.example"}
 
 
 class Normalize(unittest.TestCase):

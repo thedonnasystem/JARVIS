@@ -814,8 +814,20 @@ def apply_decision(msg_id: str, approved: bool) -> str:
                 if ob[0].get("lead_id"):              # only a lead still being prospected moves; a booked / won / replied lead keeps its stage
                     hq._request("PATCH", f"/rest/v1/leads?id=eq.{_q(ob[0]['lead_id'])}&status=in.({','.join(hq_mail.PROSPECTING)})", {"status": "approved_to_send"},
                                 prefer="return=minimal")
-                ready = (f"Approved. Send this from your business email:\n\nTo: {ob[0].get('to_ref')}\n"
-                         f"{ob[0].get('body')}{casl_footer(gate_slug)}\n\nOnce sent, reply /sent {ref_id[:8]}")
+                auto = False
+                try:
+                    auto = hq_mail.configured() and hq_mail.live()
+                except Exception:
+                    auto = False
+                if auto:                                          # the bot sends it (hq_mail.deliver_approved): never ALSO by hand, or they get it twice
+                    ready = (f"Approved. It sends automatically to {ob[0].get('to_ref')} within a few minutes, after the suppression, cap and gate checks. "
+                             "Don't send it yourself.")
+                    if gate_slug == hq_mail.DONNA and not hq_mail.replies_ready():
+                        ready += ("\n\nHeld for now: Donna's emails only send once replies are read (DONNA_REPLIES=1 and MAIL_REPLY_TO in Railway), "
+                                  "so every unsubscribe is honoured.")
+                else:
+                    ready = (f"Approved. Send this from your business email:\n\nTo: {ob[0].get('to_ref')}\n"
+                             f"{ob[0].get('body')}{casl_footer(gate_slug)}\n\nOnce sent, reply /sent {ref_id[:8]}")
                 if gate_slug == hq_mail.DONNA and not _mailing_address():
                     ready += ("\n\nBefore sending: CASL requires your business mailing address in every email. "
                               "Set it once with /setaddress 123 Example St, Ottawa ON K1A 0A1 and it is added from then on.")

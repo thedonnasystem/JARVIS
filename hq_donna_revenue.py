@@ -113,21 +113,22 @@ def netlify_items(env: dict, http=http_json) -> list[dict]:
     return out
 
 
-def retell_items(env: dict, http=http_json) -> list[dict]:
-    """Analyzed Donna calls (Retell list-calls). Needs RETELL_API_KEY; DONNA_AGENT_IDS (comma-separated) limits it to Donna's agents. No transcript is kept."""
+def retell_items(env: dict, http=http_json, exclude: set | None = None) -> list[dict]:
+    """Analyzed Donna calls (Retell list-calls). Needs RETELL_API_KEY AND DONNA_AGENT_IDS (comma-separated: Donna's own demo-line and website agents).
+    Without DONNA_AGENT_IDS nothing is pulled: the same Retell account also runs the paying clients' agents, and their callers are the CLIENT's
+    customers, never Donna leads. `exclude` (the client agents' ids) is dropped even if listed by mistake. No transcript is kept."""
     key = env.get("RETELL_API_KEY")
-    if not key:
+    ids = [x.strip() for x in (env.get("DONNA_AGENT_IDS") or "").split(",") if x.strip() and x.strip() not in (exclude or set())]
+    if not key or not ids:
         return []
-    ids = [x.strip() for x in (env.get("DONNA_AGENT_IDS") or "").split(",") if x.strip()]
     body = {"sort_order": "descending", "limit": 50,
             "filter_criteria": {"start_timestamp": {"lower_threshold": int((dt.datetime.now(dt.timezone.utc).timestamp() - 3 * 86400) * 1000)}}}
-    if ids:
-        body["filter_criteria"]["agent_id"] = ids
+    body["filter_criteria"]["agent_id"] = ids
     rows = http("POST", "https://api.retellai.com/v2/list-calls", {"Authorization": f"Bearer {key}", "User-Agent": "DonnaInbound/1.0"}, body) or []
     out = []
     for c in rows if isinstance(rows, list) else []:
         a = c.get("call_analysis") or {}
-        if c.get("call_status") != "ended" or not a or (ids and c.get("agent_id") not in ids):
+        if c.get("call_status") != "ended" or not a or c.get("agent_id") not in ids:
             continue
         cd = a.get("custom_analysis_data") or {}
         web = c.get("call_type") == "web_call"
@@ -262,7 +263,11 @@ def sync(rpc=None, env: dict | None = None, http=http_json, now: dt.datetime | N
         return out
     rpc = rpc or hq_donna._rpc_default
     items = []
-    for name, fn in (("netlify", netlify_items), ("retell", retell_items), ("calcom", calcom_items)):
+    try:                                                                # the paying clients' own agents: their calls never become Donna leads
+        client_agents = {a.get("retell_agent_id") for a in rpc("donna_client_agents", {}) or [] if a.get("retell_agent_id")}
+    except Exception:
+        client_agents = set()
+    for name, fn in (("netlify", netlify_items), ("retell", lambda e, h: retell_items(e, h, exclude=client_agents)), ("calcom", calcom_items)):
         try:
             items += fn(env, http)
         except Exception as e:                                          # one source down never blocks the other

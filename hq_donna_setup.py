@@ -24,6 +24,8 @@ def setup_text(env: dict | None = None, rpc=None, get=None) -> str:
     addr = mailing_address(get)
     row(addr != PLACEHOLDER_ADDRESS, "Mailing address for emails (CASL)", "/setaddress donna <P.O. box>")
     row(has("RETELL_API_KEY"), "Retell key in Railway (calls in, client agents)", "copy RETELL_API_KEY from Netlify to Railway")
+    row(bool((env.get("DONNA_AGENT_IDS") or "").strip()), "Donna's own call agents listed (calls in)",
+        "DONNA_AGENT_IDS = the demo-line and website agent ids, comma-separated (without it no call comes in, so a client's callers never become Donna leads)")
     row(has("NETLIFY_TOKEN") and has("NETLIFY_SITE_ID"), "Netlify access (website form in)", "NETLIFY_TOKEN + NETLIFY_SITE_ID in Railway")
     row(env.get(FLAG_INBOUND) == "1", "Inbound sync on", "DONNA_INBOUND=1")
     row(env.get(FLAG_AUTODRAFT) == "1", "Drafting on (replies, briefs, follow-ups, cold)", "DONNA_AUTODRAFT=1")

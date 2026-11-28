@@ -5,7 +5,8 @@ preconditions (outreach gate verified, mode auto_in_caps, Donna activated, /seta
 import os, sys, json
 WT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, WT); sys.path.insert(0, os.path.join(WT, "scripts", "replica"))
-os.environ.update(HQ_SUPABASE_URL="http://localhost", HQ_SUPABASE_SERVICE_KEY="x")
+os.environ.update(HQ_SUPABASE_URL="http://localhost", HQ_SUPABASE_SERVICE_KEY="x",
+                  DONNA_REPLIES="1", MAIL_REPLY_TO="donna@inbound.example")   # a real setup reads replies; without both, hq_mail holds every Donna email
 import hq
 from pg_adapter import PgAdapter
 url = os.environ["REPLICA_URL"]
