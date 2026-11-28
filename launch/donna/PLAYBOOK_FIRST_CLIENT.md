@@ -152,6 +152,12 @@ All prices are in CAD, plus applicable taxes. Websites are optional: $497 / $997
   3. When his answers come back: `/donna intake <lead #> | hours: ...; services: ...; faq: q = a; urgent: ...; booking: https://...`
   4. `/donna agent <business>`: preview his phone agent, then `create` it with the code shown.
   5. `/donna stuck` any time: every deal waiting on you, each with the command that moves it. The 6 pm digest lists them too.
+- **After the sale:**
+  - **A client replies yes to the referral ask** in his monthly report: `/donna intro <lead #>` drafts a short intro for him to forward. Tap Approve. Donna never contacts the referred business herself.
+  - **A client stops paying:** `/donna client <business> pause | unpaid since Dec 1`, then the same with the code shown. Donna comes off his number, so there are no more call minutes on your Retell account. `resume` puts it back exactly as it was.
+  - **A client leaves:** `/donna client <business> cancel`, with the code. Then cancel his subscription in Stripe yourself. Jarvis never touches payments.
+  - **A lead cancels or misses the audit:** nothing to do. Donna drafts one "pick a new time" email for your tap. To flag a no-show, tick the attendee as absent in Cal.com.
+  - `/donna clients`: every client (active, paused, cancelled) and the churn over the last 30 days.
 - **Paperwork:** DocuSign the month-to-month service agreement. Counsel should review its wording once.
 
 ## 7. CASL and telemarketing rules (Canada; not legal advice)
