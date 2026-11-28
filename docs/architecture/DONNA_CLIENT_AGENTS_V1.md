@@ -9,6 +9,7 @@ Delivery and retention for paying clients. It follows the Revenue Loop (#61 / #6
 /donna agent <client>                  → preview + 6-character confirm code (the spec's SHA-256)
 /donna agent <client> create <code>    → Retell LLM + agent created on the owner's account, ids recorded
 owner: Test call in Retell → buys or ports the client's number in Retell (costs money: his step) → attaches the agent
+   (/donna stuck and the digest flag an active agent 2+ days old that no Retell number answers with: the client is paying for a line that isn't live)
 1st to 3rd of each month: last month's numbers from Retell → report email to the client → owner taps Approve
 /donna client <client> pause|resume|cancel → Donna off / back on the client's number; no report while paused or cancelled (DONNA_CLIENT_LIFECYCLE_V1.md)
 ```

@@ -1064,6 +1064,8 @@ def digest_text(q: dict) -> str | None:
 STUCK_NEXT = {"audit_no_proposal": ("audit booked, no proposal yet", "/donna proposal {sid} <package> <monthly $> | finding; finding"),
               "won_no_intake": ("won, setup answers not entered", "/donna intake {sid} | hours: ...; services: ...; faq: q = a; urgent: ..."),
               "intake_no_agent": ("intake saved, phone agent not created", "/donna agent {label}"),
+              "agent_no_number": ("phone agent created, but no phone number answers with it (the client's line isn't live)",
+                                  "in Retell: buy or port their number and attach {label}'s agent to it, then have them forward their line to it"),
               "proposal_no_answer": ("proposal sent, no answer after 2 follow-ups", "call them, or close it: /donna lost {sid} | reason")}
 
 
@@ -1084,8 +1086,39 @@ def stuck_text(rows: list | None) -> str | None:
     return ("Waiting on you (money on the table):\n" + "\n".join(lines)) if lines else None
 
 
-def stuck_rows(rpc) -> list:
-    out = []
+def unlive_agents(rpc, env: dict | None = None, http=http_json, now: dt.datetime | None = None) -> list:
+    """Active client agents created 2+ days ago that answer NO Retell number: the client is paying for a line that isn't live yet (buying or porting the
+    number is the owner's step, it costs money). Read-only: one Retell list call. [] without RETELL_API_KEY or before the client-agents migration."""
+    env = os.environ if env is None else env
+    key = env.get("RETELL_API_KEY")
+    if not key:
+        return []
+    try:
+        agents = [a for a in rpc("donna_client_agents", {}) or [] if (a.get("status") or "active") == "active"]
+    except Exception:
+        return []
+    now = now or dt.datetime.now(dt.timezone.utc)
+    old = []
+    for a in agents:
+        try:
+            if dt.datetime.fromisoformat(str(a.get("created_at")).replace("Z", "+00:00")) < now - dt.timedelta(days=2):
+                old.append(a)
+        except ValueError:
+            continue
+    if not old:
+        return []
+    try:
+        import hq_donna_agents
+        nums = hq_donna_agents._retell("GET", "/list-phone-numbers", key, None, http) or []
+        bound = {b["agent_id"] for n in (nums if isinstance(nums, list) else []) for b in hq_donna_agents._bindings(n)}
+    except Exception:
+        return []
+    return [{"kind": "agent_no_number", "short_id": None, "name": a["client_label"], "client_label": a["client_label"], "since": a.get("created_at")}
+            for a in old if a.get("retell_agent_id") not in bound]
+
+
+def stuck_rows(rpc, env: dict | None = None, http=http_json) -> list:
+    out = unlive_agents(rpc, env, http)
     for fn in ("donna_stuck_deals", "donna_proposals_unanswered"):            # the second: Proposal Follow-ups v1 (migration 20261217)
         try:
             r = rpc(fn, {"p_limit": 10})

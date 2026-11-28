@@ -210,6 +210,21 @@ class InboundSources(unittest.TestCase):
             return rows[n]
         self.assertEqual(len(R.stuck_rows(half)), 1, "before the migration the old list still works")
 
+    def test_stuck_flags_a_paying_client_whose_line_is_not_live(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        agents = [{"client_label": "Pine Plumbing", "retell_agent_id": "agent_pine", "status": "active", "created_at": (now - dt.timedelta(days=5)).isoformat()},
+                  {"client_label": "Oak Dental", "retell_agent_id": "agent_oak", "status": "active", "created_at": (now - dt.timedelta(days=5)).isoformat()},
+                  {"client_label": "New Co", "retell_agent_id": "agent_new", "status": "active", "created_at": now.isoformat()},
+                  {"client_label": "Gone Co", "retell_agent_id": "agent_gone", "status": "cancelled", "created_at": (now - dt.timedelta(days=9)).isoformat()}]
+        nums = [{"phone_number": "+16135550100", "inbound_agents": [{"agent_id": "agent_oak", "weight": 1}]}]
+        rpc = lambda n, a: agents if n == "donna_client_agents" else []
+        http = lambda m, u, h, b=None: nums
+        st = R.stuck_rows(rpc, env={"RETELL_API_KEY": "k"}, http=http)
+        self.assertEqual([r["name"] for r in st], ["Pine Plumbing"], "not one with a number, not a 2-hour-old agent, not a cancelled client")
+        self.assertIn("isn't live", R.stuck_text(st))
+        self.assertIn("attach Pine Plumbing's agent", R.stuck_text(st))
+        self.assertEqual(R.stuck_rows(rpc, env={}, http=http), [], "no Retell key: no check, no call")
+
     def test_lost_cmd(self):
         get = lambda path: [{"id": "VD"}] if "ventures" in path else [{"id": "L12"}]
         calls = []
