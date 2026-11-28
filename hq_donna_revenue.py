@@ -36,7 +36,7 @@ FLAG_INBOUND = "DONNA_INBOUND"
 FLAG_AUTODRAFT = "DONNA_AUTODRAFT"
 HOSTS = {"api.netlify.com", "api.retellai.com", "api.cal.com"}
 PLACEHOLDER_ADDRESS = "[OWNER: mailing address]"
-MODES = ("inbound_reply", "follow_up", "proposal", "onboarding", "client_report")
+MODES = ("inbound_reply", "follow_up", "proposal", "onboarding", "client_report", "referral_intro", "rebook")
 TZ = dt.timezone(dt.timedelta(hours=-5))          # Ottawa (EST); used only to word dates
 
 
@@ -199,6 +199,48 @@ def calcom_items(env: dict, http=http_json, c: dict | None = None) -> list[dict]
     return out
 
 
+MISS_DAYS = 14                                                           # a cancelled or missed audit older than this gets no rebook email
+
+
+def calcom_misses(env: dict, http=http_json, c: dict | None = None, now: dt.datetime | None = None) -> list[dict]:
+    """Audits CANCELLED on the website calendar, or MISSED by the lead (the owner ticks the attendee no-show in Cal.com), from the last 14 days. Read-only.
+    A booking the host missed is left to the owner (only he can apologise). Returns {p_ref, p_kind} for donna_record_booking_miss."""
+    key = env.get("CALCOM_API_KEY")
+    ids, slug = _calcom_filter(env, c)
+    if not key or not (ids or slug):
+        return []
+    now = now or dt.datetime.now(dt.timezone.utc)
+    since = (now - dt.timedelta(days=MISS_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out, seen = [], set()
+    for status in ("cancelled", "past"):
+        res = http("GET", f"https://api.cal.com/v2/bookings?status={status}&afterStart={since}&take=100",
+                   {"Authorization": f"Bearer {key}", "cal-api-version": "2024-08-13", "User-Agent": "DonnaInbound/1.0"}) or {}
+        rows = res.get("data") if isinstance(res, dict) else res
+        for b in rows if isinstance(rows, list) else []:
+            et = b.get("eventType") or {}
+            et_id = str(b.get("eventTypeId") or et.get("id") or "")
+            if not ((ids and et_id in ids) or (slug and str(et.get("slug") or "").lower() == slug)):
+                continue
+            uid = re.sub(r"[^A-Za-z0-9_-]", "", str(b.get("uid") or ""))[:90]
+            try:
+                start = dt.datetime.fromisoformat(str(b.get("start")).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if not uid or uid in seen or start.tzinfo is None or start < now - dt.timedelta(days=MISS_DAYS):
+                continue
+            if b.get("rescheduled") or b.get("rescheduledToUid"):     # moved to a new time by the lead: the new booking comes in as upcoming
+                continue
+            if str(b.get("status") or "").lower() in ("cancelled", "rejected"):
+                kind = "cancelled"
+            elif status == "past" and start < now and not b.get("absentHost") and any(isinstance(a, dict) and a.get("absent") for a in b.get("attendees") or []):
+                kind = "no_show"
+            else:
+                continue
+            seen.add(uid)
+            out.append({"p_ref": f"cal-{uid}", "p_kind": kind})
+    return out
+
+
 _SEEN: set[str] = set()                                                 # refs already handed to the database in this process (saves ~30k RPCs a day)
 WINDOW_DAYS = 3                                                          # only recent items are pulled; older ones are already in (or were refused)
 
@@ -246,6 +288,24 @@ def sync(rpc=None, env: dict | None = None, http=http_json, now: dt.datetime | N
             out["new"].append({"lead": r.get("lead"), "status": r.get("status"), "contactable": r.get("contactable")})
         else:
             out["updated"] += 1
+    out["missed"] = 0
+    try:                                                               # Booking Misses v1: cancelled or missed audits (only ones already ingested match)
+        misses = calcom_misses(env, http, now=now)
+    except Exception as e:
+        misses = []
+        out["errors"].append(f"calcom misses: {type(e).__name__}")
+    for it in misses:
+        key = f"miss:{it['p_ref']}"
+        if key in _SEEN:
+            continue
+        try:
+            r = rpc("donna_record_booking_miss", it) or {}
+        except Exception as e:
+            out["errors"].append(f"miss: {str(e)[:120]}")
+            continue
+        _SEEN.add(key)
+        if r.get("matched") and not r.get("duplicate"):
+            out["missed"] += 1
     return out
 
 
@@ -414,6 +474,39 @@ def onboarding_email(ctx: dict, package: str, address: str, *, c: dict | None = 
     return f"Welcome to {r['brand']}: what we need to set up {p['title']}"[:150], "\n".join(lines)
 
 
+def rebook_email(ctx: dict, kind: str, appointment: str | None, address: str, *, env: dict | None = None, today: dt.date | None = None,
+                 c: dict | None = None) -> tuple[str, str]:
+    """ONE email after a cancelled or missed audit: no guilt, no pressure, the booking link (or reply with times), and an easy way out."""
+    c = c or cfg()
+    r = rev(c)
+    when = f" ({appointment})" if appointment else ""
+    first = (f"I saw your free Revenue Leak Audit{when} was cancelled. No problem at all." if kind == "cancelled"
+             else f"We missed you for your free Revenue Leak Audit{when}. It happens.")
+    lines = [f"Hi {first_name(ctx.get('person'))},", "", first, "",
+             "If you'd still like the 20 minutes, " + book_line(env, c)[0].lower() + book_line(env, c)[1:], "",
+             "If now isn't the right time, just reply \"later\" and we'll leave it there."]
+    extra = setup_line(today, c)
+    lines += (["", extra] if extra else []) + ["", "Thanks,", r["brand"], "", footer(address, c)]
+    return f"Pick a new time for your audit{', ' + ctx['business'] if ctx.get('business') else ''}"[:150], "\n".join(lines)
+
+
+def referral_email(ctx: dict, address: str, *, env: dict | None = None, today: dt.date | None = None, c: dict | None = None) -> tuple[str, str]:
+    """A paying client said yes to the referral ask: a short intro THEY forward or text to another owner. Donna never contacts the referred business;
+    the client sends it from their own email or phone. The owner's hook verbatim, the real offer and the real deadline only: no figures, no claims."""
+    c = c or cfg()
+    r = rev(c)
+    biz = ctx.get("business") or "my business"
+    url = (env if env is not None else os.environ).get(r.get("booking_url_env") or "DONNA_BOOKING_URL", "")
+    reach = f"You can book it here: {url}" if url.startswith("https://") else r.get("contact", "")
+    offer = r["offer"].replace(" with our ", " with their ")
+    intro = " ".join(x for x in (f"I've been using {r['brand']} at {biz}. Their line is: \"{r['hook']}\"", f"They offer a {offer}.", setup_line(today, c)) if x)
+    lines = [f"Hi {first_name(ctx.get('person'))},", "",
+             "Thanks for offering to pass us along. Here's a short intro you can forward or paste into a text. Change anything you like.", "",
+             "---", "Hi,", "", intro, reach, "---", "",
+             "Thank you for thinking of us.", "", "Thanks,", r["brand"], "", footer(address, c)]
+    return "A short intro you can pass along"[:150], "\n".join(lines)
+
+
 def audit_brief(ctx: dict, c: dict | None = None) -> str:
     """Internal: what the owner needs before a booked audit. Never sent to the lead."""
     c = c or cfg()
@@ -485,6 +578,25 @@ def outreach_mode(ctx, inputs: dict, *, address_get=None, env: dict | None = Non
         c = ctx.rpc("donna_lead_context", {"p_lead": lead}) or {}
         subject, body = onboarding_email(c, str(inputs.get("package") or ""), address)
         done.append(_save_and_stage(ctx, lead, subject, body, "onboarding"))
+    elif mode == "rebook":                                            # Booking Misses v1: one email per cancelled or missed audit, marked so it is never drafted twice
+        for t in (inputs.get("targets") or [])[:10]:
+            lead = str(t.get("lead") or "")
+            c = ctx.rpc("donna_lead_context", {"p_lead": lead}) or {}
+            if c.get("do_not_contact") or not c.get("has_email"):
+                done.append({"lead": lead, "refused": "do-not-contact or no email"})
+                continue
+            subject, body = rebook_email(c, str(t.get("kind") or ""), t.get("appointment"), address, env=env)
+            res = _save_and_stage(ctx, lead, subject, body, "rebook")
+            if res.get("draft") and t.get("miss"):
+                ctx.rpc("donna_mark_miss_drafted", {"p_miss": t["miss"], "p_draft": res["draft"]})
+            done.append(res)
+    elif mode == "referral_intro":                                    # the client asked for it (the report's referral ask): one intro for them to pass on
+        lead = str(inputs.get("lead") or "")
+        c = ctx.rpc("donna_lead_context", {"p_lead": lead}) or {}
+        if c.get("status") != "won" or c.get("do_not_contact") or not c.get("has_email"):
+            raise hq_donna.DonnaRefused("an intro goes only to a won client with an email who isn't do-not-contact")
+        subject, body = referral_email(c, address, env=env)
+        done.append(_save_and_stage(ctx, lead, subject, body, "referral_intro"))
     elif mode == "proposal":
         lead = str(inputs.get("lead") or "")
         c = ctx.rpc("donna_lead_context", {"p_lead": lead}) or {}
@@ -552,6 +664,8 @@ LABELS = {"inbound_reply": "Donna drafted a reply to a new inquiry. Approve to s
           "retry": "Donna drafted an email for a lead. Approve to send it.",
           "client_report": "Donna drafted the monthly report for your client. Approve to send it.",
           "onboarding": "Donna drafted the welcome email with the onboarding questions. Approve to send it.",
+          "referral_intro": "Donna drafted the intro your client asked for, for them to pass along. Approve to send it.",
+          "rebook": "An audit was cancelled or missed. Donna drafted one short email to pick a new time. Approve to send it.",
           "cold": "Donna drafted a first email to a prospect (contact published on their own website, CASL implied consent). Approve to send it."}
 
 
@@ -615,8 +729,15 @@ def tick_once(rpc=None, env: dict | None = None, http=http_json, runner=None, ap
         out["autodraft"] = "Donna is dormant"
         return out
     jobs = []
-    if q.get("reply_needed"):
-        jobs.append(("outreach-prep", {"mode": "inbound_reply", "lead_ids": q["reply_needed"][:10]}))
+    try:                                                                       # Booking Misses v1 (migration 20261216): a cancelled or missed audit
+        misses = rpc("donna_booking_misses_due", {"p_limit": 10}) or []
+    except Exception:
+        misses = []
+    if misses:                                                             # gets the rebook email INSTEAD of a "thanks for booking" reply
+        jobs.append(("outreach-prep", {"mode": "rebook", "targets": misses[:10]}))
+    reply = [x for x in q.get("reply_needed") or [] if x not in {m.get("lead") for m in misses}]
+    if reply:
+        jobs.append(("outreach-prep", {"mode": "inbound_reply", "lead_ids": reply[:10]}))
     if q.get("brief_needed"):
         jobs.append(("offer-pricing", {"mode": "audit_brief", "lead_ids": q["brief_needed"][:5]}))
     try:
@@ -629,7 +750,8 @@ def tick_once(rpc=None, env: dict | None = None, http=http_json, runner=None, ap
         try:
             import hq_donna_agents
             period = hq_donna_agents._period(dt.datetime.now(TZ).date())[0]
-            if any(a.get("last_report") != period and a.get("lead") for a in (rpc("donna_client_agents", {}) or [])):
+            if any(a.get("last_report") != period and a.get("lead") and (a.get("status") or "active") == "active"
+                   for a in (rpc("donna_client_agents", {}) or [])):      # a paused or cancelled client never re-queues the job each tick
                 jobs.append(("outreach-prep", {"mode": "client_report"}))
         except Exception:
             pass                                                              # not installed yet (migration 20261211) or no agents
@@ -771,6 +893,26 @@ def onboard_cmd(text: str, rpc=None, get=None, runner=None, approve=post_for_app
     if res.get("outbox") and res.get("new"):
         approve(res["outbox"], LABELS["onboarding"])
     return "Welcome email drafted. Approve it in the message above to send it."
+
+
+def intro_cmd(text: str, rpc=None, get=None, runner=None, approve=post_for_approval) -> str:
+    """'/donna intro 12': the client replied yes to the referral ask; a short intro for THEM to pass along, staged for the owner's tap."""
+    m = re.match(r"^\s*#?(\d{1,7})\s*$", text or "")
+    if not m:
+        return "Use: /donna intro <lead #>  (after a client replies yes to the referral ask in their monthly report)"
+    lead = lead_by_short_id(int(m.group(1)), get)
+    if not lead:
+        return f"No Donna lead #{m.group(1)}."
+    runner = runner or (lambda mission, inputs: hq_donna.run(mission, inputs, rpc=rpc))
+    r = runner("outreach-prep", {"mode": "referral_intro", "lead": lead}) or {}
+    if not r.get("ok"):
+        return f"Intro not drafted: {r.get('refused') or r.get('error') or 'refused'}"
+    res = ((r.get("result") or {}).get("results") or [{}])[0]
+    if res.get("refused") or res.get("not_staged"):
+        return f"Intro not ready to send: {res.get('refused') or res.get('not_staged')}"
+    if res.get("outbox") and res.get("new"):
+        approve(res["outbox"], LABELS["referral_intro"])
+    return "Intro drafted for your client to pass along. Approve it in the message above. Donna never contacts the referred business herself."
 
 
 def brief_cmd(short_id: str, rpc=None, get=None, runner=None) -> str:

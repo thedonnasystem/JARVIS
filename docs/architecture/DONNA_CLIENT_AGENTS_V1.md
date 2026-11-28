@@ -10,6 +10,7 @@ Delivery and retention for paying clients. It follows the Revenue Loop (#61 / #6
 /donna agent <client> create <code>    → Retell LLM + agent created on the owner's account, ids recorded
 owner: Test call in Retell → buys or ports the client's number in Retell (costs money: his step) → attaches the agent
 1st to 3rd of each month: last month's numbers from Retell → report email to the client → owner taps Approve
+/donna client <client> pause|resume|cancel → Donna off / back on the client's number; no report while paused or cancelled (DONNA_CLIENT_LIFECYCLE_V1.md)
 ```
 
 ## Rules
@@ -26,6 +27,7 @@ owner: Test call in Retell → buys or ports the client's number in Retell (cost
   - each report is staged for the owner's tap like every Donna email (CASL footer, address from `/setaddress`);
   - when the intake lists prices, one what-if line: booking requests × the client's **lowest** listed price ("If each booking request became a job…"). No other figure is invented;
   - one referral ask: the client replies and gets a short intro to pass along. Donna never contacts the referred business herself.
+    The reply alert for a won client points to `/donna intro <lead #>`, which drafts that intro (to the client) for the owner's tap.
 
 ## Files
 

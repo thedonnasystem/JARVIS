@@ -30,7 +30,7 @@ class Replies(unittest.TestCase):
             sender = args["p_from"]
             if sender == "pat@pineplumbing.example":
                 self.assertFalse(args["p_unsubscribe"])
-                return {"matched": True, "kind": "reply", "name": "Pine Plumbing", "short_id": 7}
+                return {"matched": True, "kind": "reply", "name": "Pine Plumbing", "short_id": 7, "status": "won"}
             if sender == "hi@elm.example":
                 self.assertTrue(args["p_unsubscribe"])
                 return {"matched": True, "kind": "unsubscribe", "name": "Elm Auto", "short_id": 9}
@@ -39,6 +39,8 @@ class Replies(unittest.TestCase):
         self.assertEqual((r["new"], r["replies"], r["unsubscribes"], r["unmatched"]), (3, 1, 1, 1))
         self.assertNotIn("rid-old000", fetched, "an already-seen message body is never fetched again")
         self.assertIn("Pine Plumbing (#7) replied: “Yes, Thursday works.”", posted[0])
+        self.assertIn("/donna intake 7 |", posted[0], "a won client's reply points to the intake")
+        self.assertIn("/donna intro 7", posted[0], "and to the intro they can pass along")
         self.assertIn("Elm Auto (#9) asked to unsubscribe", posted[1])
 
     def test_off_without_key(self):

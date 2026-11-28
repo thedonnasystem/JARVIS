@@ -191,5 +191,23 @@ check("cancel: final, history paused,active,cancelled, Stripe left to the owner"
       and "Stripe" in out and not any("stripe" in c[1] for c in RCALLS), (out, ev))
 check("cancelled: resume refused", "onboarded again" in hq_donna_agents.client_cmd("Pine Plumbing resume", env={"RETELL_API_KEY": "k"}, http=rhttp))
 check("/donna clients counts the churn", "0 active, 0 paused, 1 cancelled (1 in the last 30 days)" in hq_donna_agents.clients_text(), hq_donna_agents.clients_text())
+# 11. Rae cancels her calendar audit: Donna records it, Rae leaves "booked" (no proposal nag), and ONE "pick a new time" email waits for the owner's tap (Booking Misses v1)
+CANC = {"status": "success", "data": [dict(CAL["data"][0], status="cancelled", start=(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+                                                                                   + __import__("datetime").timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))]}
+def chttp(m, u, h, b=None):
+    if "cal.com" in u:
+        return CANC if "status=cancelled" in u else {"status": "success", "data": []}
+    return http(m, u, h, b)
+rs = R.sync(env=CENV, http=chttp)
+rae = db.sql("select id, status from public.leads where email = 'rae@mossroofing.example'")[0]
+check("cancelled audit: recorded, Rae leaves 'booked'", rs.get("missed") == 1 and rae["status"] == "replied", (rs, rae))
+check("cancelled audit: /donna stuck no longer asks for Rae's proposal", not any(r.get("name") == "Moss Roofing" for r in R.stuck_rows(hq_donna._rpc_default)))
+posted = []
+tk = R.tick_once(env=dict(CENV, DONNA_AUTODRAFT="1"), http=chttp, approve=lambda o, label: posted.append((o, label)) or "M", brief=lambda t: None)
+rb = db.sql("select s.purpose, o.subject, o.status from fz_donna_rl.staged s join public.outbox o on o.id = s.outbox_id where s.lead_id = %s", (rae["id"],))
+check("one rebook email for Rae waits for the owner's tap (no 'thanks for booking')", [r["purpose"] for r in rb] == ["rebook"] and rb[0]["status"] == "draft"
+      and any("cancelled or missed" in l for _, l in posted), (rb, posted, tk.get("runs")))
+tk2 = R.tick_once(env=dict(CENV, DONNA_AUTODRAFT="1"), http=chttp, approve=lambda o, label: posted.append((o, label)) or "M", brief=lambda t: None)
+check("the next tick drafts nothing more for Rae", len(db.sql("select 1 from fz_donna_rl.staged where lead_id = %s", (rae["id"],))) == 1)
 print("E2E RESULT:", "ALL PASSED" if not fails else f"FAILED {fails}")
 sys.exit(1 if fails else 0)

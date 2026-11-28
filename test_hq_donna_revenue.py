@@ -100,6 +100,80 @@ class InboundSources(unittest.TestCase):
         self.assertFalse(any(o["p_marketing_consent"] for o in out), "a call is never express consent")
         self.assertTrue(web["p_received_at"].startswith("2025-11-26") or web["p_received_at"].startswith("2026-"))
 
+    def test_calcom_misses_cancelled_and_no_shows_only(self):
+        now = dt.datetime(2026, 12, 4, 15, 0, tzinfo=dt.timezone.utc)
+        et = {"eventTypeId": 77, "eventType": {"id": 77, "slug": "revenue-leak-audit"}}
+        cancelled = {"status": "success", "data": [
+            dict(et, uid="can1", status="cancelled", start="2026-12-05T15:00:00Z"),
+            dict(et, uid="moved1", status="cancelled", start="2026-12-05T15:00:00Z", rescheduled=True),
+            dict(et, uid="old1", status="cancelled", start="2026-11-01T15:00:00Z"),
+            {"uid": "personal", "status": "cancelled", "eventTypeId": 5, "eventType": {"id": 5, "slug": "dentist"}, "start": "2026-12-05T15:00:00Z"}]}
+        past = {"status": "success", "data": [
+            dict(et, uid="ns1", status="accepted", start="2026-12-03T15:00:00Z", attendees=[{"email": "rae@moss.example", "absent": True}]),
+            dict(et, uid="host1", status="accepted", start="2026-12-03T15:00:00Z", absentHost=True, attendees=[{"email": "x@x.example", "absent": True}]),
+            dict(et, uid="held1", status="accepted", start="2026-12-03T15:00:00Z", attendees=[{"email": "y@y.example", "absent": False}])]}
+        urls = []
+        def http(method, url, headers, body=None):
+            urls.append(url)
+            return cancelled if "status=cancelled" in url else past
+        env = {"CALCOM_API_KEY": "k", "DONNA_BOOKING_URL": "https://cal.com/donna-ai/revenue-leak-audit"}
+        out = R.calcom_misses(env, http, now=now)
+        self.assertEqual(out, [{"p_ref": "cal-can1", "p_kind": "cancelled"}, {"p_ref": "cal-ns1", "p_kind": "no_show"}],
+                         "not a rescheduled one, an old one, another event type, a host no-show or an audit that was held")
+        self.assertTrue(all("afterStart=2026-11-20T15:00:00Z" in u and u.startswith("https://api.cal.com/v2/bookings?status=") for u in urls), urls)
+        self.assertEqual(R.calcom_misses({"CALCOM_API_KEY": "k"}, http, now=now), [], "no audit event type: nothing")
+
+    def test_sync_records_misses_once(self):
+        R._SEEN.clear()
+        calls = []
+        def rpc(name, args):
+            calls.append((name, args))
+            return {"matched": True, "duplicate": False}
+        env = {"DONNA_INBOUND": "1", "CALCOM_API_KEY": "k", "DONNA_BOOKING_URL": "https://cal.com/donna-ai/revenue-leak-audit"}
+        now = dt.datetime.now(dt.timezone.utc)
+        start = (now - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = {"data": [{"uid": "can9", "status": "cancelled", "eventTypeId": 77, "eventType": {"id": 77, "slug": "revenue-leak-audit"}, "start": start}]}
+        http = lambda m, u, h, b=None: data if "cal.com" in u and "status=cancelled" in u else {"data": []} if "cal.com" in u else []
+        r = R.sync(rpc, env, http, now=now)
+        self.assertEqual(r["missed"], 1)
+        self.assertEqual([c for c in calls if c[0] == "donna_record_booking_miss"], [("donna_record_booking_miss", {"p_ref": "cal-can9", "p_kind": "cancelled"})])
+        self.assertEqual(R.sync(rpc, env, http, now=now)["missed"], 0, "already handed to the database in this process")
+        R._SEEN.clear()
+
+    def test_rebook_email_and_mode(self):
+        env = {"DONNA_BOOKING_URL": "https://cal.com/donna-ai/revenue-leak-audit"}
+        s, b = R.rebook_email(ctx_lead(person="Rae Moss", business="Moss Roofing"), "no_show", "Thu Dec 3, 10 AM", ADDR, env=env, today=dt.date(2026, 12, 4))
+        self.assertEqual(hq_donna.casl_problems("follow_up_email", s, b), [])
+        self.assertIn("We missed you for your free Revenue Leak Audit (Thu Dec 3, 10 AM)", b)
+        self.assertIn("https://cal.com/donna-ai/revenue-leak-audit", b)
+        self.assertIn('reply "later"', b)
+        _, b2 = R.rebook_email(ctx_lead(), "cancelled", None, ADDR, env={}, today=dt.date(2026, 12, 4))
+        self.assertIn("was cancelled. No problem at all.", b2)
+        self.assertIn("reply with two or three times", b2)
+        ctx = FakeCtx({"L1": ctx_lead(status="replied"), "L2": ctx_lead(lead="L2", do_not_contact=True)})
+        marked = []
+        orig = ctx.rpc
+        ctx.rpc = lambda n, a: marked.append(a) or {"duplicate": False} if n == "donna_mark_miss_drafted" else orig(n, a)
+        r = R.outreach_mode(ctx, {"mode": "rebook", "targets": [{"miss": "M1", "lead": "L1", "kind": "cancelled", "appointment": "Thu"},
+                                                               {"miss": "M2", "lead": "L2", "kind": "no_show"}]},
+                            address_get=lambda: {"mailing_address": ADDR}, env=env)
+        self.assertEqual(r["results"][0]["purpose"], "rebook")
+        self.assertEqual(marked, [{"p_miss": "M1", "p_draft": "D-L1"}], "marked once, only for the drafted one")
+        self.assertIn("do-not-contact", r["results"][1]["refused"])
+
+    def test_tick_queues_rebook_for_misses_due(self):
+        due = [{"miss": "M1", "lead": "L1", "kind": "cancelled", "appointment": "Thu"}]
+        def rpc(name, args):
+            if name == "donna_revenue_queue":
+                return {"active": True, "reply_needed": ["L1", "L2"]}
+            if name == "donna_booking_misses_due":
+                return due
+            return []
+        runs = []
+        R.tick_once(rpc=rpc, env={"DONNA_AUTODRAFT": "1"}, runner=lambda m, i: runs.append((m, i)) or {"ok": True, "result": {}})
+        self.assertIn(("outreach-prep", {"mode": "rebook", "targets": due}), runs)
+        self.assertIn(("outreach-prep", {"mode": "inbound_reply", "lead_ids": ["L2"]}), runs, "a missed audit gets the rebook email, not a 'thanks for booking'")
+
     def test_calcom_only_the_audit_event_type(self):
         bookings = {"status": "success", "data": [
             {"uid": "aud1", "status": "accepted", "eventTypeId": 77, "eventType": {"id": 77, "slug": "revenue-leak-audit"}, "start": "2026-12-03T15:00:00.000Z",
@@ -458,6 +532,32 @@ class Commands(unittest.TestCase):
         self.assertIn("Welcome email drafted", R.onboard_cmd("12 front-desk", get=get, runner=runner, approve=lambda o, l: posted.append(l)))
         self.assertIn("onboarding questions", posted[0])
         self.assertIn("Use:", R.onboard_cmd("12 gold"))
+
+    def test_referral_intro_is_for_the_client_to_pass_on(self):
+        env = {"DONNA_BOOKING_URL": "https://cal.com/donna-ai/revenue-leak-audit"}
+        s, b = R.referral_email(ctx_lead(status="won", business="Pine Plumbing", person="Pat Lee"), ADDR, env=env, today=dt.date(2026, 11, 28))
+        self.assertEqual(hq_donna.casl_problems("follow_up_email", s, b), [])
+        self.assertIn('"We turn your missed calls and missed leads into booked appointments."', b, "the owner's hook, verbatim")
+        self.assertIn("I've been using Donna.AI at Pine Plumbing", b)
+        self.assertIn("with their AI specialist", b)
+        self.assertIn("book it here: https://cal.com/donna-ai/revenue-leak-audit", b)
+        self.assertIn("setup is free", b)
+        self.assertNotIn("$", b, "no price or figure in someone else's voice")
+        _, late = R.referral_email(ctx_lead(status="won"), ADDR, env={}, today=dt.date(2027, 1, 5))
+        self.assertNotIn("setup is free", late, "the deadline is real: gone after Dec 31")
+        self.assertIn("Contact: thedonnasystem@gmail.com", late.split("---")[1], "no booking link: the brand's contact goes in the intro")
+        ctx = FakeCtx({"L1": ctx_lead(status="won"), "L2": ctx_lead(lead="L2", status="booked")})
+        r = R.outreach_mode(ctx, {"mode": "referral_intro", "lead": "L1"}, address_get=lambda: {"mailing_address": ADDR}, env=env)
+        self.assertEqual(r["results"][0]["purpose"], "referral_intro")
+        with self.assertRaises(hq_donna.DonnaRefused):
+            R.outreach_mode(ctx, {"mode": "referral_intro", "lead": "L2"}, address_get=lambda: {"mailing_address": ADDR}, env=env)
+        get = lambda path: [{"id": "VD"}] if "ventures" in path else [{"id": "L12"}]
+        posted = []
+        runner = lambda m, i: {"ok": True, "result": {"results": [{"outbox": "O9", "new": True, "purpose": i["mode"]}]}}
+        out = R.intro_cmd("12", get=get, runner=runner, approve=lambda o, l: posted.append(l))
+        self.assertIn("never contacts the referred business", out)
+        self.assertIn("pass along", posted[0])
+        self.assertIn("Use:", R.intro_cmd("pat"))
 
     def test_brief_cmd_validates(self):
         self.assertIn("Use:", R.brief_cmd("abc"))

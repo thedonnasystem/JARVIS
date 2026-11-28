@@ -140,6 +140,7 @@ function	dayjob_week_text()	-	-	execute	invoker		-
 function	decide_account(uuid,boolean,text)	-	-	execute	security_definer		-
 function	decide_payment(uuid,boolean,text)	-	-	execute	security_definer		-
 function	donna_add_prospect(uuid,text,text,text,text,boolean,text)	-	-	execute	security_definer		-
+function	donna_booking_misses_due(integer)	-	-	execute	security_definer		-
 function	donna_check_action(uuid,text)	-	-	execute	security_definer		-
 function	donna_client_agents()	-	-	execute	security_definer		-
 function	donna_drafts(text,integer)	-	-	execute	security_definer		-
@@ -150,12 +151,14 @@ function	donna_ingest_inbound(text,text,timestamp with time zone,text,text,text,
 function	donna_intake_for_agent(text)	-	-	execute	security_definer		-
 function	donna_lead_context(uuid)	-	-	execute	security_definer		-
 function	donna_lead_label(uuid)	-	-	execute	security_definer		-
+function	donna_mark_miss_drafted(uuid,uuid)	-	-	execute	security_definer		-
 function	donna_owner_apply_intake(uuid,text,uuid)	-	-	execute	security_definer		-
 function	donna_owner_decide_draft(uuid,boolean,text)	-	-	execute	security_definer		-
 function	donna_owner_decide_intake(uuid,boolean)	-	-	execute	security_definer		-
 function	donna_owner_edit_draft(uuid,text,text)	-	-	execute	security_definer		-
 function	donna_owner_golive_approve(text,boolean,boolean,boolean)	-	-	execute	security_definer		-
 function	donna_pipeline(integer)	-	-	execute	security_definer		-
+function	donna_record_booking_miss(text,text)	-	-	execute	security_definer		-
 function	donna_record_client_agent(uuid,text,text,text)	-	-	execute	security_definer		-
 function	donna_record_client_report(uuid,text,uuid,jsonb)	-	-	execute	security_definer		-
 function	donna_record_email_reply(text,text,timestamp with time zone,boolean)	-	-	execute	security_definer		-
