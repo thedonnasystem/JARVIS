@@ -158,6 +158,8 @@ function	donna_owner_decide_intake(uuid,boolean)	-	-	execute	security_definer		-
 function	donna_owner_edit_draft(uuid,text,text)	-	-	execute	security_definer		-
 function	donna_owner_golive_approve(text,boolean,boolean,boolean)	-	-	execute	security_definer		-
 function	donna_pipeline(integer)	-	-	execute	security_definer		-
+function	donna_proposal_followups_due(integer)	-	-	execute	security_definer		-
+function	donna_proposals_unanswered(integer)	-	-	execute	security_definer		-
 function	donna_record_booking_miss(text,text)	-	-	execute	security_definer		-
 function	donna_record_client_agent(uuid,text,text,text)	-	-	execute	security_definer		-
 function	donna_record_client_report(uuid,text,uuid,jsonb)	-	-	execute	security_definer		-

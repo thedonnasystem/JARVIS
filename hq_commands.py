@@ -1196,6 +1196,7 @@ async def hq_donna_cmd(update, context) -> None:
     /donna onboard <lead #> <package>  the welcome email with the setup questions (after /deal won);
     /donna intake <lead #> | name: ...; hours: mon-fri 9-17; services: Oil change $89 30min; faq: q = a; urgent: +1...; booking: https://...  the client's answers become the intake;
     /donna agent <client> [create <code>]  the client's own Donna phone agent on Retell; /donna clientreport <client>  last month's report email;
+    /donna lost <lead #> | reason  close a deal that won't happen (no more follow-ups);
     /donna intro <lead #>  a short intro a client asked for, for them to pass along (Donna never contacts the referred business);
     /donna clients  every client, active / paused / cancelled; /donna client <client> pause|resume|cancel [code] [| reason]  stops or restarts a client's line."""
     if not _owner(update):
@@ -1240,6 +1241,9 @@ async def hq_donna_cmd(update, context) -> None:
             text = await asyncio.to_thread(hq_donna_agents.clientreport_cmd, raw[2] if len(raw) > 2 else "")
         elif args and args[0] == "won":
             text = await asyncio.to_thread(hq_donna_revenue.won_cmd, " ".join(args[1:]))
+        elif args and args[0] == "lost":
+            raw = (getattr(update.message, "text", "") or "").split(None, 2)              # keep the owner's own reason
+            text = await asyncio.to_thread(hq_donna_revenue.lost_cmd, raw[2] if len(raw) > 2 else "")
         elif args and args[0] == "intro":
             text = await asyncio.to_thread(hq_donna_revenue.intro_cmd, " ".join(args[1:]))
         elif args and args[0] == "onboard":

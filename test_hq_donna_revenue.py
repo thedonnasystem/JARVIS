@@ -174,6 +174,55 @@ class InboundSources(unittest.TestCase):
         self.assertIn(("outreach-prep", {"mode": "rebook", "targets": due}), runs)
         self.assertIn(("outreach-prep", {"mode": "inbound_reply", "lead_ids": ["L2"]}), runs, "a missed audit gets the rebook email, not a 'thanks for booking'")
 
+    def test_proposal_followups(self):
+        env = {"DONNA_BOOKING_URL": "https://cal.com/donna-ai/revenue-leak-audit"}
+        s1, b1 = R.proposal_followup_email(ctx_lead(business="Pine Plumbing", person="Pat Lee"), 1, ADDR, env=env, today=dt.date(2026, 12, 4))
+        s2, b2 = R.proposal_followup_email(ctx_lead(), 2, ADDR, env=env, today=dt.date(2027, 1, 4))
+        for s, b in ((s1, b1), (s2, b2)):
+            self.assertEqual(hq_donna.casl_problems("follow_up_email", s, b), [])
+            self.assertNotIn("$", b, "no new figure in a follow-up")
+        self.assertIn("proposal we sent for Pine Plumbing", b1)
+        self.assertIn("https://cal.com/donna-ai/revenue-leak-audit", b1)
+        self.assertIn('reply "later"', b2)
+        self.assertNotIn("setup is free", b2, "the deadline is real: gone in January")
+        ctx = FakeCtx({"L1": ctx_lead(status="booked"), "L2": ctx_lead(lead="L2", status="won")})
+        r = R.outreach_mode(ctx, {"mode": "proposal_followup", "targets": [{"lead": "L1", "step": 1}, {"lead": "L2", "step": 2}]},
+                            address_get=lambda: {"mailing_address": ADDR}, env=env)
+        self.assertEqual(r["results"][0]["purpose"], "proposal_followup")
+        self.assertIn("won", r["results"][1]["refused"])
+        def rpc(name, args):
+            return {"donna_revenue_queue": {"active": True}, "donna_proposal_followups_due": [{"lead": "L1", "step": 1}]}.get(name, [])
+        runs = []
+        R.tick_once(rpc=rpc, env={"DONNA_AUTODRAFT": "1"}, runner=lambda m, i: runs.append((m, i)) or {"ok": True, "result": {}})
+        self.assertIn(("outreach-prep", {"mode": "proposal_followup", "targets": [{"lead": "L1", "step": 1}]}), runs)
+
+    def test_stuck_lists_unanswered_proposals_with_the_next_step(self):
+        rows = {"donna_stuck_deals": [{"kind": "won_no_intake", "short_id": 3, "name": "Oak Dental", "since": "2026-11-20T00:00:00+00:00"}],
+                "donna_proposals_unanswered": [{"kind": "proposal_no_answer", "short_id": 12, "name": "Pine Plumbing", "since": "2026-11-10T00:00:00+00:00"}]}
+        st = R.stuck_rows(lambda n, a: rows[n])
+        self.assertEqual([r["short_id"] for r in st], [12, 3], "oldest first, both lists")
+        txt = R.stuck_text(st)
+        self.assertIn("#12 Pine Plumbing: proposal sent, no answer after 2 follow-ups", txt)
+        self.assertIn("/donna lost 12 | reason", txt)
+        def half(n, a):
+            if n == "donna_proposals_unanswered":
+                raise RuntimeError("not installed")
+            return rows[n]
+        self.assertEqual(len(R.stuck_rows(half)), 1, "before the migration the old list still works")
+
+    def test_lost_cmd(self):
+        get = lambda path: [{"id": "VD"}] if "ventures" in path else [{"id": "L12"}]
+        calls = []
+        def patch(path, body):
+            calls.append((path, body))
+            return [{"id": "L12", "notes": "Booked audit."}] if "status=not.in" in path else []
+        out = R.lost_cmd("12 | went with another provider", get=get, patch=patch)
+        self.assertIn("closed as lost", out)
+        self.assertEqual(calls[0], ("/rest/v1/leads?id=eq.L12&status=not.in.(won,lost,do_not_contact)", {"status": "lost", "next_followup_at": None}))
+        self.assertTrue(calls[1][1]["notes"].startswith("Booked audit.\n[lost ") and calls[1][1]["notes"].endswith("went with another provider"))
+        self.assertIn("nothing changed", R.lost_cmd("12", get=get, patch=lambda p, b: []))
+        self.assertIn("Use:", R.lost_cmd("pine"))
+
     def test_calcom_only_the_audit_event_type(self):
         bookings = {"status": "success", "data": [
             {"uid": "aud1", "status": "accepted", "eventTypeId": 77, "eventType": {"id": 77, "slug": "revenue-leak-audit"}, "start": "2026-12-03T15:00:00.000Z",

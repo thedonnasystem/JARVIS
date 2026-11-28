@@ -209,5 +209,28 @@ check("one rebook email for Rae waits for the owner's tap (no 'thanks for bookin
       and any("cancelled or missed" in l for _, l in posted), (rb, posted, tk.get("runs")))
 tk2 = R.tick_once(env=dict(CENV, DONNA_AUTODRAFT="1"), http=chttp, approve=lambda o, label: posted.append((o, label)) or "M", brief=lambda t: None)
 check("the next tick drafts nothing more for Rae", len(db.sql("select 1 from fz_donna_rl.staged where lead_id = %s", (rae["id"],))) == 1)
+# 12. Lee gets a proposal, it is sent, and she goes quiet: three days later Donna drafts ONE follow-up for the owner's tap (Proposal Follow-ups v1)
+hq_donna._rpc_default("donna_ingest_inbound", {"p_source": "booking", "p_ref": "cal-e2elee", "p_received_at": now_iso, "p_person": "Lee Ash", "p_business": "Ash Electric",
+                       "p_email": "lee@ashelectric.example", "p_phone": None, "p_marketing_consent": False, "p_consent_version": None, "p_booked": True,
+                       "p_appointment": "Mon", "p_leak_estimate": None, "p_summary": None, "p_appointment_at": None})
+lsid = db.sql("select short_id from public.leads where email = 'lee@ashelectric.example'")[0]["short_id"]
+pt = R.proposal_cmd(f"{lsid} growth 797 | quotes never chased")
+pm = db.sql("select m.id from public.owner_messages m join public.outbox o on o.id = m.ref_id where m.ref_table = 'outbox' and m.needs_decision "
+            "and o.to_ref = 'lee@ashelectric.example' and o.status = 'draft'")
+check("Lee's proposal waits for the owner's tap", "Proposal drafted" in pt and len(pm) == 1, (pt, pm))
+if pm:
+    hq_commands.apply_decision(pm[0]["id"], True)
+    dr = hq_mail.deliver_approved()
+    lee = db.sql("select l.status, o.sent_at from public.leads l join public.outbox o on o.lead_id = l.id where l.email = 'lee@ashelectric.example' and o.status = 'sent'")
+    check("the proposal is sent and Lee stays booked (no cold chain)", dr.get("sent") == 1 and lee and lee[0]["status"] == "booked" and lee[0]["sent_at"], (dr, lee))
+    R.tick_once(env=ENV, http=http)
+    check("no follow-up before 3 days", not db.sql("select 1 from fz_donna_rl.staged where purpose = 'proposal_followup'"))
+    db.sql("update public.outbox set sent_at = now() - interval '4 days' where to_ref = 'lee@ashelectric.example' and status = 'sent'")
+    db.sql("update fz_donna_rl.inbound set received_at = now() - interval '10 days' where ref = 'cal-e2elee'")     # her booking came before the proposal
+    R.tick_once(env=ENV, http=http)
+    pf = db.sql("select o.subject, o.status from fz_donna_rl.staged s join public.outbox o on o.id = s.outbox_id where s.purpose = 'proposal_followup'")
+    check("3 days later: one proposal follow-up waits for the owner's tap", len(pf) == 1 and pf[0]["status"] == "draft" and "proposal" in pf[0]["subject"].lower(), pf)
+    R.tick_once(env=ENV, http=http)
+    check("the next tick adds nothing while it waits", len(db.sql("select 1 from fz_donna_rl.staged where purpose = 'proposal_followup'")) == 1)
 print("E2E RESULT:", "ALL PASSED" if not fails else f"FAILED {fails}")
 sys.exit(1 if fails else 0)

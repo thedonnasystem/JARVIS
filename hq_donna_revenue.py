@@ -36,7 +36,7 @@ FLAG_INBOUND = "DONNA_INBOUND"
 FLAG_AUTODRAFT = "DONNA_AUTODRAFT"
 HOSTS = {"api.netlify.com", "api.retellai.com", "api.cal.com"}
 PLACEHOLDER_ADDRESS = "[OWNER: mailing address]"
-MODES = ("inbound_reply", "follow_up", "proposal", "onboarding", "client_report", "referral_intro", "rebook")
+MODES = ("inbound_reply", "follow_up", "proposal", "onboarding", "client_report", "referral_intro", "rebook", "proposal_followup")
 TZ = dt.timezone(dt.timedelta(hours=-5))          # Ottawa (EST); used only to word dates
 
 
@@ -474,6 +474,27 @@ def onboarding_email(ctx: dict, package: str, address: str, *, c: dict | None = 
     return f"Welcome to {r['brand']}: what we need to set up {p['title']}"[:150], "\n".join(lines)
 
 
+def proposal_followup_email(ctx: dict, step: int, address: str, *, env: dict | None = None, today: dt.date | None = None,
+                            c: dict | None = None) -> tuple[str, str]:
+    """At most two after a SENT proposal with no answer: a check-in, then a last note with an easy way out. No pressure, no new figures, no fake deadline."""
+    c = c or cfg()
+    r = rev(c)
+    biz = ctx.get("business") or "your business"
+    hi = f"Hi {first_name(ctx.get('person'))},"
+    if int(step) <= 1:
+        subject = f"Your Donna.AI proposal for {biz}" if ctx.get("business") else "Your Donna.AI proposal"
+        lines = [hi, "", f"Following up on the proposal we sent for {biz}. Any questions, or anything you'd like changed?", "",
+                 "Happy to walk through it on a quick call. " + book_line(env, c)]
+    else:
+        subject = "Last note on your proposal"
+        lines = [hi, "", "Last note from us on the proposal.", "",
+                 "If you'd like to start, reply \"yes\" and we'll send the few setup questions.",
+                 "If now isn't the right time, reply \"later\" and we'll leave it there."]
+    extra = setup_line(today, c)
+    lines += (["", extra] if extra else []) + ["", "Thanks,", r["brand"], "", footer(address, c)]
+    return subject[:150], "\n".join(lines)
+
+
 def rebook_email(ctx: dict, kind: str, appointment: str | None, address: str, *, env: dict | None = None, today: dt.date | None = None,
                  c: dict | None = None) -> tuple[str, str]:
     """ONE email after a cancelled or missed audit: no guilt, no pressure, the booking link (or reply with times), and an easy way out."""
@@ -578,6 +599,15 @@ def outreach_mode(ctx, inputs: dict, *, address_get=None, env: dict | None = Non
         c = ctx.rpc("donna_lead_context", {"p_lead": lead}) or {}
         subject, body = onboarding_email(c, str(inputs.get("package") or ""), address)
         done.append(_save_and_stage(ctx, lead, subject, body, "onboarding"))
+    elif mode == "proposal_followup":                                 # Proposal Follow-ups v1: at most 2 after a sent proposal with no answer
+        for t in (inputs.get("targets") or [])[:10]:
+            lead = str(t.get("lead") or "")
+            c = ctx.rpc("donna_lead_context", {"p_lead": lead}) or {}
+            if c.get("do_not_contact") or not c.get("has_email") or c.get("status") in ("won", "lost"):
+                done.append({"lead": lead, "refused": "won, lost, do-not-contact or no email"})
+                continue
+            subject, body = proposal_followup_email(c, int(t.get("step") or 1), address, env=env)
+            done.append(_save_and_stage(ctx, lead, subject, body, "proposal_followup"))
     elif mode == "rebook":                                            # Booking Misses v1: one email per cancelled or missed audit, marked so it is never drafted twice
         for t in (inputs.get("targets") or [])[:10]:
             lead = str(t.get("lead") or "")
@@ -665,6 +695,7 @@ LABELS = {"inbound_reply": "Donna drafted a reply to a new inquiry. Approve to s
           "client_report": "Donna drafted the monthly report for your client. Approve to send it.",
           "onboarding": "Donna drafted the welcome email with the onboarding questions. Approve to send it.",
           "referral_intro": "Donna drafted the intro your client asked for, for them to pass along. Approve to send it.",
+          "proposal_followup": "Your proposal got no answer yet. Donna drafted a short follow-up. Approve to send it.",
           "rebook": "An audit was cancelled or missed. Donna drafted one short email to pick a new time. Approve to send it.",
           "cold": "Donna drafted a first email to a prospect (contact published on their own website, CASL implied consent). Approve to send it."}
 
@@ -735,6 +766,12 @@ def tick_once(rpc=None, env: dict | None = None, http=http_json, runner=None, ap
         misses = []
     if misses:                                                             # gets the rebook email INSTEAD of a "thanks for booking" reply
         jobs.append(("outreach-prep", {"mode": "rebook", "targets": misses[:10]}))
+    try:                                                                       # Proposal Follow-ups v1 (migration 20261217)
+        pf = rpc("donna_proposal_followups_due", {"p_limit": 10}) or []
+    except Exception:
+        pf = []
+    if pf:
+        jobs.append(("outreach-prep", {"mode": "proposal_followup", "targets": pf[:10]}))
     reply = [x for x in q.get("reply_needed") or [] if x not in {m.get("lead") for m in misses}]
     if reply:
         jobs.append(("outreach-prep", {"mode": "inbound_reply", "lead_ids": reply[:10]}))
@@ -915,6 +952,32 @@ def intro_cmd(text: str, rpc=None, get=None, runner=None, approve=post_for_appro
     return "Intro drafted for your client to pass along. Approve it in the message above. Donna never contacts the referred business herself."
 
 
+def lost_cmd(text: str, get=None, patch=None) -> str:
+    """'/donna lost 12 | went with another provider': the owner closes a deal that won't happen. The lead becomes 'lost' (never a won client), so no follow-up,
+    rebook or proposal nudge goes to it again. The reason goes in the lead's notes. Nothing is deleted or sent."""
+    import hq
+    m = re.match(r"^\s*#?(\d{1,7})\s*(?:\|\s*(.*?))?\s*$", text or "", re.S)
+    if not m:
+        return "Use: /donna lost <lead #> | reason"
+    lead = lead_by_short_id(int(m.group(1)), get)
+    if not lead:
+        return f"No Donna lead #{m.group(1)}."
+    patch = patch or (lambda path, body: hq._request("PATCH", path, body, prefer="return=representation"))
+    q = urllib.parse.quote(str(lead))
+    body = {"status": "lost", "next_followup_at": None}
+    rows = patch(f"/rest/v1/leads?id=eq.{q}&status=not.in.(won,lost,do_not_contact)", body) or []
+    if not rows:
+        return f"#{m.group(1)} is already won, lost or do-not-contact: nothing changed."
+    reason = (m.group(2) or "").strip()[:200]
+    if reason:
+        try:
+            note = (rows[0].get("notes") or "")
+            patch(f"/rest/v1/leads?id=eq.{q}", {"notes": (note + f"\n[lost {dt.date.today().isoformat()}] {reason}").strip()[-4000:]})
+        except Exception:
+            pass
+    return f"#{m.group(1)} closed as lost. Donna won't follow up with them again. If they reach out later, it shows in /donna inbound."
+
+
 def brief_cmd(short_id: str, rpc=None, get=None, runner=None) -> str:
     if not re.fullmatch(r"#?\d{1,7}", (short_id or "").strip()):
         return "Use: /donna brief <lead #>"
@@ -1000,7 +1063,8 @@ def digest_text(q: dict) -> str | None:
 
 STUCK_NEXT = {"audit_no_proposal": ("audit booked, no proposal yet", "/donna proposal {sid} <package> <monthly $> | finding; finding"),
               "won_no_intake": ("won, setup answers not entered", "/donna intake {sid} | hours: ...; services: ...; faq: q = a; urgent: ..."),
-              "intake_no_agent": ("intake saved, phone agent not created", "/donna agent {label}")}
+              "intake_no_agent": ("intake saved, phone agent not created", "/donna agent {label}"),
+              "proposal_no_answer": ("proposal sent, no answer after 2 follow-ups", "call them, or close it: /donna lost {sid} | reason")}
 
 
 def stuck_text(rows: list | None) -> str | None:
@@ -1021,11 +1085,14 @@ def stuck_text(rows: list | None) -> str | None:
 
 
 def stuck_rows(rpc) -> list:
-    try:
-        r = rpc("donna_stuck_deals", {"p_limit": 10})
-        return [x for x in r if isinstance(x, dict)] if isinstance(r, list) else []
-    except Exception:
-        return []                                                              # before the nudges migration: no list, the digest still goes
+    out = []
+    for fn in ("donna_stuck_deals", "donna_proposals_unanswered"):            # the second: Proposal Follow-ups v1 (migration 20261217)
+        try:
+            r = rpc(fn, {"p_limit": 10})
+            out += [x for x in r if isinstance(x, dict)] if isinstance(r, list) else []
+        except Exception:
+            pass                                                               # before that migration: no list, the digest still goes
+    return sorted(out, key=lambda x: str(x.get("since") or ""))
 
 
 def post_digest(rpc, env: dict, now: dt.datetime | None = None, brief=None) -> bool:
