@@ -7,6 +7,11 @@ Design: docs/architecture/DONNA_CLIENT_AGENTS_V1.md. Database: migrations/202612
                                         A changed intake changes the code, so he always confirms exactly what gets created.
   /donna clientreport <client>          last month's numbers from Retell (calls, outside 9-to-5, booked, urgent, messages) as an email to the client,
                                         staged for the owner's tap like every Donna email. The tick sends each client's report draft once a month.
+  /donna clients                        every client: active, paused or cancelled, its agent, last report (Donna Client Lifecycle v1)
+  /donna client <client> pause|resume|cancel [| reason]
+                                        preview + 6-character confirm code; then the same with the code: pause/cancel take the agent off the client's Retell
+                                        number(s) (no more call minutes, no more reports) and keep the exact bindings; resume puts them back. Cancel is final.
+                                        Payments stay in Stripe: the owner cancels the client's subscription there himself.
 
 The spec is plain code from the intake (no model). Retell keys come from RETELL_API_KEY (Railway). Nothing here sends, pays or deploys.
 """
@@ -233,8 +238,8 @@ def client_report_run(ctx, inputs: dict, *, env: dict | None = None, http=R.http
     for a in ctx.rpc("donna_client_agents", {}) or []:
         if want and a["client_label"].lower() not in want:
             continue
-        if a.get("last_report") == period or not a.get("lead"):
-            continue
+        if a.get("last_report") == period or not a.get("lead") or (a.get("status") or "active") != "active":
+            continue                                                   # a paused or cancelled client gets no report (the database refuses it too)
         calls = _retell("POST", "/v2/list-calls", key, {"filter_criteria": {"agent_id": [a["retell_agent_id"]],
                         "start_timestamp": {"lower_threshold": lo, "upper_threshold": hi}}, "limit": 1000}, http) or []
         st = stats(calls if isinstance(calls, list) else [], (a.get("reception_config") or {}).get("hours") or {})
@@ -260,3 +265,141 @@ def clientreport_cmd(label: str, rpc=None, runner=None, approve=R.post_for_appro
     if res[0].get("outbox") and res[0].get("new"):
         approve(res[0]["outbox"], "Donna drafted the monthly report for your client. Approve to send it.")
     return f"{label}: {res[0]['stats']}. " + ("Approve it in the message above." if res[0].get("outbox") else f"Not ready to send: {res[0].get('not_staged') or res[0].get('refused')}")
+
+
+# ------------------------------------------------------------------------------------------------------------------- client lifecycle (pause / resume / cancel)
+VERBS = {"pause": "paused", "resume": "active", "cancel": "cancelled"}
+
+
+def _bindings(n: dict) -> list:
+    if isinstance(n.get("inbound_agents"), list):
+        return [x for x in n["inbound_agents"] if isinstance(x, dict) and x.get("agent_id")]
+    return [{"agent_id": n["inbound_agent_id"], "weight": 1}] if n.get("inbound_agent_id") else []   # pre-2026-03 shape
+
+
+def numbers_for(agent_id: str, key: str, http=R.http_json) -> list:
+    """The client's Retell numbers this agent answers, with each number's full inbound_agents list (kept so a resume restores exactly that)."""
+    nums = _retell("GET", "/list-phone-numbers", key, None, http) or []
+    return [{"number": n["phone_number"], "inbound_agents": _bindings(n)} for n in (nums if isinstance(nums, list) else [])
+            if n.get("phone_number") and any(x["agent_id"] == agent_id for x in _bindings(n))]
+
+
+def without(inbound: list, agent_id: str):
+    """The number's inbound agents minus this one, re-weighted to add up to 1 (Retell's rule); None when no other agent is left."""
+    rest = [dict(x) for x in inbound if x.get("agent_id") != agent_id and float(x.get("weight") or 0) > 0]
+    total = sum(float(x["weight"]) for x in rest)
+    if not rest or total <= 0:
+        return None
+    for x in rest:
+        x["weight"] = round(float(x["weight"]) / total, 6)
+    rest[-1]["weight"] = round(1 - sum(x["weight"] for x in rest[:-1]), 6)
+    return rest
+
+
+def lifecycle_code(agent: dict, verb: str, today: dt.date | None = None) -> str:
+    today = today or dt.datetime.now(R.TZ).date()
+    return hashlib.sha256(f"{agent['id']}|{verb}|{today.isoformat()}".encode()).hexdigest()[:6]
+
+
+def _find(rows: list, label: str) -> dict | None:
+    hits = [a for a in rows or [] if a.get("client_label", "").lower() == label.strip().lower()]
+    return hits[-1] if hits else None
+
+
+def clients_text(rpc=None, now: dt.datetime | None = None) -> str:
+    rpc = rpc or hq_donna._rpc_default
+    rows = rpc("donna_client_agents", {}) or []
+    if not rows:
+        return "No client agents yet. After /donna intake, /donna agent <client> creates one."
+    now = now or dt.datetime.now(R.TZ)
+    lines, n = [], {"active": 0, "paused": 0, "cancelled": 0}
+    churned = 0
+    for a in rows:
+        st = a.get("status") or "active"
+        n[st] = n.get(st, 0) + 1
+        since = R._iso(a.get("status_at"))
+        if st == "cancelled" and since and dt.datetime.fromisoformat(since.replace("Z", "+00:00")) > now - dt.timedelta(days=30):
+            churned += 1
+        bits = [f"{a['client_label']}: {st}" + (f" since {since[:10]}" if since and st != "active" else ""),
+                f"agent {a['retell_agent_id']}", f"last report {a.get('last_report') or 'none'}"]
+        if a.get("status_note") and st != "active":
+            bits.append(a["status_note"][:80])
+        lines.append("- " + ", ".join(bits))
+    head = f"Clients: {n['active']} active, {n['paused']} paused, {n['cancelled']} cancelled ({churned} in the last 30 days)."
+    return "\n".join([head] + lines + ["Change one: /donna client <client> pause | resume | cancel"])
+
+
+def client_cmd(text: str, rpc=None, env: dict | None = None, http=R.http_json, today: dt.date | None = None) -> str:
+    env = os.environ if env is None else env
+    rpc = rpc or hq_donna._rpc_default
+    m = re.match(r"^\s*(.+?)\s+(pause|resume|cancel)(?:\s+([0-9a-f]{6}))?\s*(?:\|\s*(.*?))?\s*$", text or "", re.I | re.S)
+    if not m:
+        return "Use: /donna client <client> pause | resume | cancel [| reason]  (preview), then the same with the code it gives you"
+    label, verb, code, note = m.group(1).strip(), m.group(2).lower(), (m.group(3) or "").lower(), (m.group(4) or "").strip()[:300] or None
+    a = _find(rpc("donna_client_agents", {}) or [], label)
+    if not a:
+        return f"No client agent called {label}. /donna clients lists them."
+    cur, to = a.get("status") or "active", VERBS[verb]
+    if cur == "cancelled":
+        return f"{a['client_label']} is cancelled. A returning client is onboarded again (/donna intake, then /donna agent)."
+    if cur == to:
+        return f"{a['client_label']} is already {to}."
+    key = env.get("RETELL_API_KEY")
+    if not key:
+        return "RETELL_API_KEY isn't set in Railway yet."
+    want = lifecycle_code(a, verb, today)
+    try:
+        live = numbers_for(a["retell_agent_id"], key, http) if verb != "resume" else []
+    except Exception as e:
+        return f"Retell refused: {str(e)[:200]}"
+    restore = a.get("detached") or []
+    if not code:
+        if verb == "resume":
+            what = (f"puts Donna back on {', '.join(x['number'] for x in restore)} exactly as before" if restore
+                    else "marks it active again (no number was attached when it was paused, so attach one in Retell)")
+            return f"Resume {a['client_label']}: {what}. Monthly reports start again.\nConfirm: /donna client {a['client_label']} resume {want}"
+        where = ", ".join(x["number"] for x in live) or "no number right now"
+        effect = ("Calls to it stop reaching Donna (no more call minutes on your Retell account) and monthly reports pause. Resume any time."
+                  if verb == "pause" else
+                  "Calls to it stop reaching Donna, monthly reports stop, and this client can't be resumed (a returning client is onboarded again).")
+        return (f"{verb.capitalize()} {a['client_label']} (agent {a['retell_agent_id']}, answering {where}). {effect}\n"
+                f"Confirm: /donna client {a['client_label']} {verb} {want}" + (f" | {note}" if note else ""))
+    if code != want:
+        return f"That code doesn't match (codes change daily). Run /donna client {a['client_label']} {verb} again for the current one."
+    done, err = [], None
+    if verb == "resume":
+        for x in restore:
+            try:
+                _retell("PATCH", f"/update-phone-number/{x['number']}", key, {"inbound_agents": x["inbound_agents"] or None}, http)
+                done.append(x)
+            except Exception as e:
+                err = f"{x['number']}: {str(e)[:150]}"
+                break
+        if err:
+            return (f"Retell refused re-attaching {err}. Re-attached so far: {', '.join(x['number'] for x in done) or 'none'}. "
+                    f"{a['client_label']} stays {cur}; run the resume again or attach it in Retell.")
+    else:
+        for x in live:
+            try:
+                _retell("PATCH", f"/update-phone-number/{x['number']}", key, {"inbound_agents": without(x["inbound_agents"], a["retell_agent_id"])}, http)
+                done.append(x)
+            except Exception as e:
+                err = f"{x['number']}: {str(e)[:150]}"
+                break
+    try:
+        rpc("donna_set_client_status", {"p_agent": a["id"], "p_status": to, "p_note": note, "p_detached": done if verb != "resume" else None})
+    except Exception as e:
+        return (f"Retell changed ({', '.join(x['number'] for x in done) or 'no number'}) but the status wasn't recorded: {str(e)[:150]}. Tell Claude. "
+                f"Bindings: {json.dumps(done)[:600]}")
+    nums = ", ".join(x["number"] for x in done) or "no number"
+    if err:
+        return (f"{a['client_label']} marked {to}, but Retell refused {err}. Detached so far: {nums}. Detach the rest in Retell, "
+                f"or run /donna client {a['client_label']} resume to put back what was detached.")
+    if verb == "resume":
+        return f"{a['client_label']} is active again: Donna answers {nums}. Monthly reports start again."
+    if verb == "pause":
+        return (f"{a['client_label']} paused: Donna no longer answers {nums}. Reports paused. "
+                f"Resume: /donna client {a['client_label']} resume")
+    return (f"{a['client_label']} cancelled: Donna no longer answers {nums}, and reports stopped.\nYour steps (money stays with you): "
+            "cancel their monthly payment in Stripe (Customers, then their subscription, then Cancel). If you won't reuse the number, release it in Retell "
+            "(it costs a monthly fee until you do). The Retell agent itself is free and stays.")

@@ -155,5 +155,41 @@ rae = db.sql("select status, consent_basis, source, notes from public.leads wher
 check("calendar booking: a booked lead, implied consent", len(rae) == 1 and rae[0]["status"] == "booked" and rae[0]["consent_basis"] == "implied_inquiry"
       and rae[0]["source"] == "donna:booking" and "booked on the website calendar" in rae[0]["notes"], (rc, rae))
 check("calendar booking: the owner's other bookings never come in", not db.sql("select 1 from public.leads where email = 'owner-personal@example.invalid'"))
+# 10. Pat's line goes live, she stops paying, pays again, then leaves: pause / resume / cancel move her Retell number and her monthly report (Client Lifecycle v1)
+NUMS = [{"phone_number": "+16135550142", "inbound_agents": [{"agent_id": "agent_e2e001", "weight": 1}]}]
+RCALLS = []
+def rhttp(method, url, headers, body=None):
+    RCALLS.append((method, url.rsplit("/", 1)[-1], body))
+    if url.endswith("/create-retell-llm"): return {"llm_id": "llm_e2e001"}
+    if url.endswith("/create-agent"): return {"agent_id": "agent_e2e001"}
+    if url.endswith("/list-phone-numbers"): return NUMS
+    if "/update-phone-number/" in url: NUMS[0]["inbound_agents"] = (body or {}).get("inbound_agents"); return {}
+    return []
+intake = hq_donna._rpc_default("donna_intake_for_agent", {"p_ref": "Pine Plumbing"})
+code = hq_donna_agents.spec_sha(hq_donna_agents.spec(intake))[:6]
+mk = hq_donna_agents.agent_cmd(f"Pine Plumbing create {code}", env={"RETELL_API_KEY": "k"}, http=rhttp)
+check("/donna agent create records Pat's agent", "agent_e2e001" in mk, mk)
+def lc(verb, note=""):
+    a = next(x for x in hq_donna._rpc_default("donna_client_agents", {}) if x["client_label"] == "Pine Plumbing")
+    return hq_donna_agents.client_cmd(f"Pine Plumbing {verb} {hq_donna_agents.lifecycle_code(a, verb)}" + (f" | {note}" if note else ""),
+                                      env={"RETELL_API_KEY": "k"}, http=rhttp)
+out = lc("pause", "unpaid since Dec 1")
+row = db.sql("select status, status_note, detached from fz_donna_ca.agents where retell_agent_id = 'agent_e2e001'")[0]
+check("pause: Donna is off Pat's number, the exact binding is kept", NUMS[0]["inbound_agents"] is None and row["status"] == "paused"
+      and row["detached"][0]["inbound_agents"] == [{"agent_id": "agent_e2e001", "weight": 1}], (out, row, NUMS))
+import datetime as _dt
+class _Ctx:
+    def check(self, a): pass
+    def rpc(self, name, args): return hq_donna._rpc_default(name, args)
+rr = hq_donna_agents.client_report_run(_Ctx(), {}, env={"RETELL_API_KEY": "k"}, http=rhttp, today=_dt.date.today())
+check("paused: no monthly report is drafted", rr["results"] == [], rr)
+out = lc("resume")
+check("resume: the number answers with Pat's agent again", NUMS[0]["inbound_agents"] == [{"agent_id": "agent_e2e001", "weight": 1}] and "active again" in out, (out, NUMS))
+out = lc("cancel", "moved to another provider")
+ev = db.sql("select string_agg(to_status, ',' order by created_at) s from fz_donna_ca.status_events")[0]["s"]
+check("cancel: final, history paused,active,cancelled, Stripe left to the owner", ev == "paused,active,cancelled" and NUMS[0]["inbound_agents"] is None
+      and "Stripe" in out and not any("stripe" in c[1] for c in RCALLS), (out, ev))
+check("cancelled: resume refused", "onboarded again" in hq_donna_agents.client_cmd("Pine Plumbing resume", env={"RETELL_API_KEY": "k"}, http=rhttp))
+check("/donna clients counts the churn", "0 active, 0 paused, 1 cancelled (1 in the last 30 days)" in hq_donna_agents.clients_text(), hq_donna_agents.clients_text())
 print("E2E RESULT:", "ALL PASSED" if not fails else f"FAILED {fails}")
 sys.exit(1 if fails else 0)

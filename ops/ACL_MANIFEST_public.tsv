@@ -165,6 +165,7 @@ function	donna_run_finish(uuid,text,text,jsonb,jsonb)	-	-	execute	security_defin
 function	donna_save_brief(uuid,uuid,text)	-	-	execute	security_definer		-
 function	donna_save_draft(uuid,text,text,uuid,text,text,jsonb)	-	-	execute	security_definer		-
 function	donna_save_intake(uuid,text,uuid,jsonb,jsonb,jsonb)	-	-	execute	security_definer		-
+function	donna_set_client_status(uuid,text,text,jsonb)	-	-	execute	security_definer		-
 function	donna_stage_outbox(uuid,text)	-	-	execute	security_definer		-
 function	donna_stuck_deals(integer)	-	-	execute	security_definer		-
 function	donna_unseen_messages(text[])	-	-	execute	security_definer		-

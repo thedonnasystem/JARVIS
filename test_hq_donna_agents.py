@@ -124,7 +124,9 @@ class Report(unittest.TestCase):
             def rpc(s, name, args):
                 if name == "donna_client_agents":
                     return [{"id": "A1", "client_label": "Pine Plumbing", "lead": "L1", "retell_agent_id": "agent_x", "reception_config": {"hours": HOURS}, "last_report": None},
-                            {"id": "A2", "client_label": "Done Co", "lead": "L2", "retell_agent_id": "agent_y", "reception_config": {}, "last_report": "2026-11"}]
+                            {"id": "A2", "client_label": "Done Co", "lead": "L2", "retell_agent_id": "agent_y", "reception_config": {}, "last_report": "2026-11"},
+                            {"id": "A3", "client_label": "Paused Co", "lead": "L3", "retell_agent_id": "agent_z", "reception_config": {}, "last_report": None,
+                             "status": "paused"}]
                 if name == "donna_lead_context":
                     return {"person": "Pat"}
                 if name == "donna_save_draft":
@@ -137,10 +139,111 @@ class Report(unittest.TestCase):
         ctx = Ctx()
         r = A.client_report_run(ctx, {}, env={"RETELL_API_KEY": "k"}, http=lambda *a, **k: [], address_get=lambda: {"mailing_address": "PO Box 1"},
                                 today=dt.date(2026, 12, 1))
-        self.assertEqual(ctx.saved, ["L1"], "Done Co already has November's report")
+        self.assertEqual(ctx.saved, ["L1"], "Done Co already has November's report; Paused Co gets none")
         self.assertEqual(r["period"], "2026-11")
         with self.assertRaises(hq_donna.DonnaRefused):
             A.client_report_run(Ctx(), {}, env={}, http=lambda *a, **k: [])
+
+
+class Lifecycle(unittest.TestCase):
+    """Donna Client Lifecycle v1: pause / resume / cancel a client's line. Retell and the database are fakes; SQL rules: sqltests/donna_client_lifecycle_check.sql."""
+    DAY = dt.date(2026, 12, 2)
+
+    def setUp(self):
+        self.agent = {"id": "A1", "client_label": "Pine Plumbing", "retell_agent_id": "agent_pine01", "status": "active", "detached": [], "last_report": "2026-11"}
+        self.calls, self.status = [], []
+        self.numbers = [{"phone_number": "+16135550100", "inbound_agents": [{"agent_id": "agent_pine01", "weight": 1}]},
+                        {"phone_number": "+16135550101", "inbound_agents": [{"agent_id": "agent_pine01", "weight": 0.5}, {"agent_id": "agent_other", "weight": 0.5}]},
+                        {"phone_number": "+16135550199", "inbound_agent_id": "agent_unrelated"}]
+
+    def rpc(self, name, args):
+        if name == "donna_client_agents":
+            return [self.agent]
+        if name == "donna_set_client_status":
+            self.status.append(args); return {"to": args["p_status"]}
+        raise AssertionError(name)
+
+    def http(self, method, url, headers, body=None, **k):
+        self.calls.append((method, url.split(".com", 1)[1], body))
+        return self.numbers if url.endswith("/list-phone-numbers") else {}
+
+    def cmd(self, text, env=None):
+        return A.client_cmd(text, rpc=self.rpc, env={"RETELL_API_KEY": "k"} if env is None else env, http=self.http, today=self.DAY)
+
+    def test_preview_changes_nothing_and_gives_a_daily_code(self):
+        out = self.cmd("pine plumbing pause | unpaid since Dec 1")
+        code = A.lifecycle_code(self.agent, "pause", self.DAY)
+        self.assertIn(f"/donna client Pine Plumbing pause {code} | unpaid since Dec 1", out)
+        self.assertIn("+16135550100, +16135550101", out)
+        self.assertEqual([c[0] for c in self.calls], ["GET"], "a preview only reads")
+        self.assertEqual(self.status, [])
+        self.assertNotEqual(code, A.lifecycle_code(self.agent, "pause", self.DAY + dt.timedelta(days=1)), "codes change daily")
+        self.assertNotEqual(code, A.lifecycle_code(self.agent, "cancel", self.DAY))
+        self.assertIn("doesn't match", self.cmd("Pine Plumbing pause 000000"))
+        self.assertEqual(self.status, [])
+
+    def test_pause_detaches_only_this_agent_and_keeps_the_exact_bindings(self):
+        code = A.lifecycle_code(self.agent, "pause", self.DAY)
+        out = self.cmd(f"Pine Plumbing pause {code} | unpaid since Dec 1")
+        patches = [c for c in self.calls if c[0] == "PATCH"]
+        self.assertEqual(patches[0], ("PATCH", "/update-phone-number/+16135550100", {"inbound_agents": None}))
+        self.assertEqual(patches[1], ("PATCH", "/update-phone-number/+16135550101", {"inbound_agents": [{"agent_id": "agent_other", "weight": 1.0}]}))
+        self.assertEqual(len(patches), 2, "a number this agent doesn't answer is never touched")
+        st = self.status[0]
+        self.assertEqual((st["p_status"], st["p_note"]), ("paused", "unpaid since Dec 1"))
+        self.assertEqual(st["p_detached"][1]["inbound_agents"], self.numbers[1]["inbound_agents"], "the original list is kept for the resume")
+        self.assertIn("Resume: /donna client Pine Plumbing resume", out)
+
+    def test_resume_restores_exactly_what_was_detached(self):
+        self.agent |= {"status": "paused", "detached": [{"number": "+16135550101", "inbound_agents": self.numbers[1]["inbound_agents"]}]}
+        self.assertIn("+16135550101 exactly as before", self.cmd("Pine Plumbing resume"))
+        out = self.cmd(f"Pine Plumbing resume {A.lifecycle_code(self.agent, 'resume', self.DAY)}")
+        self.assertEqual(self.calls[-1], ("PATCH", "/update-phone-number/+16135550101", {"inbound_agents": self.numbers[1]["inbound_agents"]}))
+        self.assertEqual((self.status[0]["p_status"], self.status[0]["p_detached"]), ("active", None))
+        self.assertIn("active again", out)
+
+    def test_cancel_points_to_stripe_and_never_touches_money(self):
+        out = self.cmd(f"Pine Plumbing cancel {A.lifecycle_code(self.agent, 'cancel', self.DAY)}")
+        self.assertEqual(self.status[0]["p_status"], "cancelled")
+        self.assertIn("cancel their monthly payment in Stripe", out)
+        self.assertFalse(any("stripe" in c[1] for c in self.calls))
+
+    def test_refusals(self):
+        self.agent["status"] = "cancelled"
+        self.assertIn("onboarded again", self.cmd("Pine Plumbing resume"))
+        self.agent["status"] = "paused"
+        self.assertIn("already paused", self.cmd("Pine Plumbing pause"))
+        self.assertIn("No client agent called Oak", self.cmd("Oak pause"))
+        self.assertIn("RETELL_API_KEY", self.cmd("Pine Plumbing cancel", env={}))
+        self.assertIn("Use:", self.cmd("Pine Plumbing delete"))
+        self.assertEqual(self.status, [])
+
+    def test_a_retell_failure_midway_records_what_was_detached(self):
+        code = A.lifecycle_code(self.agent, "pause", self.DAY)
+        def http(method, url, headers, body=None, **k):
+            if method == "PATCH" and url.endswith("+16135550101"):
+                raise RuntimeError("HTTP 500")
+            return self.http(method, url, headers, body)
+        out = A.client_cmd(f"Pine Plumbing pause {code}", rpc=self.rpc, env={"RETELL_API_KEY": "k"}, http=http, today=self.DAY)
+        self.assertEqual([x["number"] for x in self.status[0]["p_detached"]], ["+16135550100"])
+        self.assertIn("Retell refused +16135550101", out)
+
+    def test_without_reweights_to_one(self):
+        r = A.without([{"agent_id": "a", "weight": 0.4}, {"agent_id": "b", "weight": 0.3}, {"agent_id": "c", "weight": 0.3}], "a")
+        self.assertAlmostEqual(sum(x["weight"] for x in r), 1.0, places=6)
+        three = A.without([{"agent_id": x, "weight": 0.25} for x in "abcd"], "a")
+        self.assertEqual(round(sum(x["weight"] for x in three), 6), 1.0)
+        self.assertIsNone(A.without([{"agent_id": "a", "weight": 1}], "a"))
+
+    def test_clients_roster(self):
+        now = dt.datetime(2026, 12, 2, tzinfo=dt.timezone.utc)
+        rows = [self.agent, {"id": "A2", "client_label": "Oak Dental", "retell_agent_id": "agent_oak", "status": "cancelled", "status_at": "2026-11-20T10:00:00+00:00",
+                             "status_note": "moved provider"}]
+        out = A.clients_text(rpc=lambda n, a: rows, now=now)
+        self.assertIn("1 active, 0 paused, 1 cancelled (1 in the last 30 days)", out)
+        self.assertIn("Oak Dental: cancelled since 2026-11-20", out)
+        self.assertIn("moved provider", out)
+        self.assertIn("No client agents yet", A.clients_text(rpc=lambda n, a: []))
 
 
 if __name__ == "__main__":

@@ -1195,7 +1195,8 @@ async def hq_donna_cmd(update, context) -> None:
     /donna won <lead #> <package> <monthly $> [received|expected]  records the deal and first month, drafts the welcome email;
     /donna onboard <lead #> <package>  the welcome email with the setup questions (after /deal won);
     /donna intake <lead #> | name: ...; hours: mon-fri 9-17; services: Oil change $89 30min; faq: q = a; urgent: +1...; booking: https://...  the client's answers become the intake;
-    /donna agent <client> [create <code>]  the client's own Donna phone agent on Retell; /donna clientreport <client>  last month's report email."""
+    /donna agent <client> [create <code>]  the client's own Donna phone agent on Retell; /donna clientreport <client>  last month's report email;
+    /donna clients  every client, active / paused / cancelled; /donna client <client> pause|resume|cancel [code] [| reason]  stops or restarts a client's line."""
     if not _owner(update):
         return
     args = [a.lower() for a in (getattr(context, "args", None) or [])]
@@ -1225,6 +1226,13 @@ async def hq_donna_cmd(update, context) -> None:
             import hq_donna_intake
             raw = (getattr(update.message, "text", "") or "").split(None, 2)              # the client's answers as typed
             text = await asyncio.to_thread(hq_donna_intake.intake_cmd, raw[2] if len(raw) > 2 else "")
+        elif args and args[0] == "clients":
+            import hq_donna_agents
+            text = await asyncio.to_thread(hq_donna_agents.clients_text)
+        elif args and args[0] == "client":
+            import hq_donna_agents
+            raw = (getattr(update.message, "text", "") or "").split(None, 2)              # the client's name and reason as typed
+            text = await asyncio.to_thread(hq_donna_agents.client_cmd, raw[2] if len(raw) > 2 else "")
         elif args and args[0] == "clientreport":
             import hq_donna_agents
             raw = (getattr(update.message, "text", "") or "").split(None, 2)
