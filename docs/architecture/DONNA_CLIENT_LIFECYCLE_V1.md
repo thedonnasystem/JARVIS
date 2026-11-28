@@ -13,6 +13,7 @@ Before this, a client's agent answered their Retell number forever, and the mont
 
 ```
 /donna clients                                    every client: active / paused / cancelled, agent, last report, churn in the last 30 days
+                                                  + "Signed: $X a month" = the latest /donna won amount of each ACTIVE client (Stripe shows what's paid)
 /donna client Pine Plumbing pause | unpaid Dec 1  preview: which numbers it answers, what happens, a 6-character confirm code (changes daily)
 /donna client Pine Plumbing pause <code> | ...    Donna comes off those numbers on Retell; reports pause; the exact bindings are kept
 /donna client Pine Plumbing resume <code>         puts back exactly what was taken off; reports start again

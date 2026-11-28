@@ -245,6 +245,23 @@ class Lifecycle(unittest.TestCase):
         self.assertIn("moved provider", out)
         self.assertIn("No client agents yet", A.clients_text(rpc=lambda n, a: []))
 
+    def test_signed_monthly_from_won_deals_of_active_clients_only(self):
+        rows = [{"client_label": "Pine Plumbing", "retell_agent_id": "a1", "lead": "L1", "status": "active"},
+                {"client_label": "Oak Dental", "retell_agent_id": "a2", "lead": "L2", "status": "active"},
+                {"client_label": "Gone Co", "retell_agent_id": "a3", "lead": "L3", "status": "cancelled"}]
+        seen = []
+        def get(path):
+            seen.append(path)
+            return [{"lead_id": "L1", "value_cents": 49700, "updated_at": "2026-12-01"}, {"lead_id": "L1", "value_cents": 19700, "updated_at": "2026-11-01"}]
+        out = A.clients_text(rpc=lambda n, a: rows, get=get)
+        self.assertIn("Signed: $497 a month from 1 active client", out, "the latest amount per client; a cancelled client never counts")
+        self.assertIn("1 with no amount on file", out)
+        self.assertIn("lead_id=in.(L1,L2)", seen[0])
+        self.assertIn("stage=eq.won", seen[0])
+        def boom(path):
+            raise RuntimeError("down")
+        self.assertIn("Clients: 2 active", A.clients_text(rpc=lambda n, a: rows, get=boom), "the roster still shows")
+
 
 if __name__ == "__main__":
     unittest.main()

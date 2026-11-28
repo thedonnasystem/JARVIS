@@ -306,7 +306,25 @@ def _find(rows: list, label: str) -> dict | None:
     return hits[-1] if hits else None
 
 
-def clients_text(rpc=None, now: dt.datetime | None = None) -> str:
+def contracted(rows: list, get=None) -> tuple[int, int]:
+    """(monthly cents, clients counted) for ACTIVE clients: the latest won deal amount the owner recorded with /donna won (monthly). Stripe stays the record
+    of what is actually paid; a client with no won deal on file is left out (never estimated)."""
+    import urllib.parse
+    import hq
+    leads = [a["lead"] for a in rows if a.get("lead") and (a.get("status") or "active") == "active"]
+    if not leads:
+        return 0, 0
+    get = get or (lambda path: hq._request("GET", path))
+    ids = ",".join(urllib.parse.quote(str(x)) for x in leads)
+    deals = get(f"/rest/v1/deals?lead_id=in.({ids})&stage=eq.won&select=lead_id,value_cents,updated_at&order=updated_at.desc") or []
+    latest = {}
+    for d in deals:
+        if d.get("lead_id") not in latest and isinstance(d.get("value_cents"), int) and d["value_cents"] > 0:
+            latest[d["lead_id"]] = d["value_cents"]
+    return sum(latest.values()), len(latest)
+
+
+def clients_text(rpc=None, now: dt.datetime | None = None, get=None) -> str:
     rpc = rpc or hq_donna._rpc_default
     rows = rpc("donna_client_agents", {}) or []
     if not rows:
@@ -326,6 +344,14 @@ def clients_text(rpc=None, now: dt.datetime | None = None) -> str:
             bits.append(a["status_note"][:80])
         lines.append("- " + ", ".join(bits))
     head = f"Clients: {n['active']} active, {n['paused']} paused, {n['cancelled']} cancelled ({churned} in the last 30 days)."
+    try:
+        cents, counted = contracted(rows, get)
+        if counted:
+            amt = f"${cents / 100:,.2f}" if cents % 100 else f"${cents // 100:,}"
+            head += (f"\nSigned: {amt} a month from {counted} active client{'s' if counted != 1 else ''} (your /donna won amounts; Stripe shows what's paid)"
+                     + (f"; {n['active'] - counted} with no amount on file." if n["active"] > counted else "."))
+    except Exception:
+        pass                                                           # the roster still shows without the deals read
     return "\n".join([head] + lines + ["Change one: /donna client <client> pause | resume | cancel"])
 
 
