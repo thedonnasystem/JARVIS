@@ -10,13 +10,13 @@ import Split from './Split.astro';
 
 const L = (S as any).leaks;
 const rows = (L?.rows || []) as any[];
-const { idx = '' } = Astro.props;
+const { idx = '', first = false } = Astro.props;   // first: the calculator opens the homepage (Donna: it is the hook)
 // "how many would have paid" is asked as "N out of 10" (plain English), stored as a share: 3 of 10 = 30%
 const close10 = Math.min(10, Math.max(1, Math.round((Number(L?.close_default) || 30) / 10)));
 ---
 
 {rows.length > 0 && (
-  <section class="m-sec m-leak" id="leaks" aria-labelledby="leak-title" data-scene="call">
+  <section class:list={["m-sec m-leak", first && "m-leak-first"]} id="leaks" aria-labelledby="leak-title" data-scene="call">
     <div class="m-wrap">
       <header class="m-sec-head m-sec-head-split">
         <div>

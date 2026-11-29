@@ -499,6 +499,8 @@ html.maison .text-primary { color: var(--m-gold) !important; }
 @media (max-width: 63.99rem) { .m-chap-copy { padding: 1.6rem; border-radius: 1.4rem; background: rgba(10, 7, 8, 0.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); } }
 
 /* leak calculator (LeakCalc.astro) */
+.m-leak-first { padding-top: calc(76px + clamp(1.2rem, 3vw, 2.4rem)); }
+.m-leak-first .m-sec-head { margin-bottom: clamp(1rem, 2.5vw, 1.8rem); }
 .m-leak-grid { display: grid; gap: 1.1rem; grid-template-columns: 1fr; }
 @media (min-width: 60rem) { .m-leak-grid { grid-template-columns: 1.25fr 1fr; align-items: start; } .m-leak-result { position: sticky; top: 96px; } }
 .m-leak-inputs, .m-leak-result { padding: clamp(1.4rem, 3vw, 2.2rem); }

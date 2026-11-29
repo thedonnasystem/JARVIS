@@ -34,6 +34,8 @@ const idx = () => two(++n);
 
 <Stage />
 
+<LeakCalc idx={(S as any).leaks ? idx() : ''} first />
+
 <section class="m-hero" aria-labelledby="hero-title" data-scene="hero">
   <div class="m-hero-stage" data-hero-stage>
     <div class="m-poster" role="img" aria-label={`${S.brand.name}: a gold instrument catching calls and turning them into booked appointments`}></div>
@@ -62,8 +64,6 @@ const idx = () => two(++n);
     {(S.hero.foot || PLACE) && <span>{S.hero.foot || PLACE}</span>}
   </div>
 </section>
-
-<LeakCalc idx={(S as any).leaks ? idx() : ''} />
 
 <div class="m-marquee" aria-hidden="true">
   <div class="m-marquee-track">
