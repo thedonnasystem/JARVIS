@@ -550,3 +550,25 @@ html.maison .text-primary { color: var(--m-gold) !important; }
 .m-plans-4 .m-plan { padding-top: calc(clamp(2rem, 3vw, 2.8rem) + 1.6rem); }
 .m-plans-4 .m-chip { top: 1.4rem; left: clamp(2rem, 3vw, 2.8rem); right: auto; }
 .m-plans-4 .m-btn { padding: 0 1rem; white-space: nowrap; letter-spacing: 0.16em; }
+
+/* ---------------------------------------------------------------- phones (owner, Nov 28): tighter, readable over the moving scene, thumb-friendly */
+@media (max-width: 47.99rem) {
+  .m-sec { padding: clamp(3.2rem, 11vw, 4.5rem) 0; }
+  .m-sec-head { margin-bottom: clamp(1.6rem, 6vw, 2.4rem); }
+  .m-leak-first { padding-top: calc(76px + 1rem); }
+  /* the instrument moves behind everything: headings and copy keep a soft shadow so they always read over it */
+  .m-h1, .m-h2, .m-h3, .m-lead, .m-body, .m-eyebrow, .m-act-k, .m-act-t, .m-sec-sub { text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9), 0 0 24px rgba(0, 0, 0, 0.75); }
+}
+/* the calculator's sliders: a bigger touch area and thumb on every screen, bigger still on phones */
+.m-leak-ctrl input[type=range] { height: 28px; -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; touch-action: pan-y; }
+.m-leak-ctrl input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 999px; background: linear-gradient(90deg, var(--m-gold), color-mix(in oklab, var(--m-gold) 30%, transparent)); }
+.m-leak-ctrl input[type=range]::-moz-range-track { height: 6px; border-radius: 999px; background: color-mix(in oklab, var(--m-gold) 35%, transparent); }
+.m-leak-ctrl input[type=range]::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--m-gold); }
+.m-leak-ctrl input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; margin-top: -8px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff3cf, var(--m-gold) 55%, #8a6a24); border: 0; box-shadow: 0 0 0 4px color-mix(in oklab, var(--m-gold) 22%, transparent), 0 2px 8px rgba(0, 0, 0, 0.6); }
+.m-leak-ctrl input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; border: 0; background: radial-gradient(circle at 35% 35%, #fff3cf, var(--m-gold) 55%, #8a6a24); box-shadow: 0 0 0 4px color-mix(in oklab, var(--m-gold) 22%, transparent); }
+@media (max-width: 47.99rem) {
+  .m-leak-ctrl input[type=range] { height: 40px; }
+  .m-leak-ctrl input[type=range]::-webkit-slider-thumb { width: 28px; height: 28px; margin-top: -11px; }
+  .m-leak-ctrl input[type=range]::-moz-range-thumb { width: 28px; height: 28px; }
+  .m-leak-ctrl output { font-size: 1.05rem; }
+}
