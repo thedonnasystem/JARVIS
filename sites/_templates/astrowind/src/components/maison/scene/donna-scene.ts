@@ -432,17 +432,45 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
 
   // ----- sections, scroll, pointer
   const sections = Array.from(document.querySelectorAll<HTMLElement>('[data-scene]'));
-  let keys: number[] = [], names: string[] = [];
+  let keys: number[] = [], names: string[] = [], sides: number[] = [];
+  // Owner (Nov 28): wherever a section uses only one half of the screen, the instrument moves into the EMPTY half and fills it. The page is measured:
+  // the area its text, cards, lists and forms cover in each half of the screen. Under 28% of it on one side = that side is free (+1 right, -1 left).
+  // Phones (one column) keep the per-section states.
+  const CONTENT = 'h1,h2,h3,h4,p,li,summary,form,label,table,blockquote,img,.m-card,.m-btn,.m-qa';
+  const freeSide = (el: HTMLElement) => {
+    const vw = window.innerWidth;
+    if (mobile || vw < 1024) return 0;
+    const mid = vw / 2;
+    let L = 0, R = 0;
+    el.querySelectorAll<HTMLElement>(CONTENT).forEach((n) => {
+      const r = n.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) return;
+      L += Math.max(0, Math.min(r.right, mid) - Math.max(r.left, 0)) * r.height;
+      R += Math.max(0, Math.min(r.right, vw) - Math.max(r.left, mid)) * r.height;
+    });
+    const t = L + R;
+    return t <= 0 ? 0 : R < 0.28 * t ? 1 : L < 0.28 * t ? -1 : 0;
+  };
   const measure = () => {
     const vh = window.innerHeight;
     keys = [];
     names = [];
+    sides = [];
     sections.forEach((el, i) => {
       const r = el.getBoundingClientRect(), top = r.top + window.scrollY;
       const k = i === 0 ? 0 : Math.max(top - vh * 0.25, top + r.height / 2 - vh / 2);
       keys.push(Math.max(k, keys.length ? keys[keys.length - 1] + 1 : 0));
       names.push(el.dataset.scene || 'hero');
+      sides.push(freeSide(el));
     });
+  };
+  // a section with a free half: the instrument centred in that half, near and bright, the camera square on; the section's own effects stay
+  const placed = (st: State, side: number): State => {
+    if (!side) return st;
+    const iz = -1.2, d = st.cz - iz, aspect = W && H ? W / H : 1.6;   // W, H: set by resize() before the first frame
+    const half = Math.tan((camera.fov * Math.PI) / 360) * d * aspect;
+    return { ...st, ix: side * 0.5 * half, iy: 0, iz, is: Math.max(st.is, 0.95), cx: 0, cy: 0, lx: 0, ly: 0, lz: 0,
+             dim: Math.max(st.dim, 0.9), spread: Math.max(st.spread, 0.6) };
   };
   const table = () => (mobile ? MOB : DESK);
   const target = { ...DESK.hero };
@@ -452,7 +480,8 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
     if (!keys.length) return Object.assign(target, tb.hero);
     let i = 0;
     while (i < keys.length - 1 && y >= keys[i + 1]) i++;
-    const a = tb[names[i]] || tb.hero, b = tb[names[Math.min(i + 1, names.length - 1)]] || a;
+    const j = Math.min(i + 1, names.length - 1);
+    const a = placed(tb[names[i]] || tb.hero, sides[i] || 0), b = placed(tb[names[j]] || tb[names[i]] || tb.hero, sides[j] || 0);
     const f = i >= keys.length - 1 ? 0 : ease(clamp01((y - keys[i]) / (keys[i + 1] - keys[i])));
     for (const k in a) target[k] = a[k] + (b[k] - a[k]) * f;
     return target;
