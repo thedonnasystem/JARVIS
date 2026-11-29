@@ -323,6 +323,26 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
   const heartU = { uTime: { value: 0 }, uAmp: { value: 0 }, uGold: { value: goldV }, uWine: { value: wineV }, uGlow: { value: 1 } };
   const heart = new THREE.Mesh(new THREE.IcosahedronGeometry(0.2, mobile ? 16 : 28), new THREE.ShaderMaterial({ vertexShader: HEART_V, fragmentShader: HEART_F, uniforms: heartU }));
   inst.add(heart);
+
+  // Owner (Nov 28): the Donna coin replaces the crystal: the logo on both faces of a black-and-gold disc with a polished gold rim, spinning exactly
+  // like the crystal did inside the same rings, sparks and light. ?core=crystal shows the old crystal.
+  const coinMode = !/[?&]core=crystal\b/.test(location.search);
+  const coin = new THREE.Group();
+  if (coinMode) {
+    const tex = new THREE.TextureLoader().load('/brand/donna-coin.png');
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    const face = new THREE.MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 2.2, metalness: 0.3, roughness: 0.4, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.55, transparent: true, alphaTest: 0.5 });
+    const gold = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.gold[0], o.gold[1], o.gold[2]), metalness: 1, roughness: 0.22 });
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 0.08, 96, 1, false), [gold, face, face]);
+    disc.rotation.x = Math.PI / 2;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.81, 0.04, 18, 128), gold);
+    coin.add(disc, rim);
+    coin.renderOrder = 2;
+    inst.add(coin);
+    core.visible = false;
+    heart.visible = false;
+  }
   const cursorLight = new THREE.PointLight(new THREE.Color(1, 0.85, 0.6), 0, 7, 2);
   scene.add(cursorLight);
 
@@ -572,6 +592,7 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
     gD.rotation.set(sp * 1.35 + 0.15, sp * 0.15, spin * 0.5);
     heart.rotation.y = time * 0.25;
     core.rotation.set(0.32, time * 0.22, 0.12);
+    if (coinMode) coin.rotation.set(0.32, time * 0.22, 0.12);   // the crystal's exact movement: a full, continuous spin
     heart.scale.setScalar(1 + amp * 0.25 + kick * 0.35);
     heartU.uTime.value = time;
     heartU.uAmp.value = Math.max(amp, kick);
