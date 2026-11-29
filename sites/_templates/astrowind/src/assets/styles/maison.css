@@ -109,7 +109,7 @@ html.maison :focus-visible { outline: 1px solid var(--m-gold-hi); outline-offset
 }
 
 /* hero */
-.m-hero { position: relative; min-height: 100svh; display: grid; grid-template-rows: 1fr auto; padding-top: 76px; overflow: hidden; }
+.m-hero { position: relative; min-height: min(100svh, 46rem); display: grid; grid-template-rows: 1fr auto; padding-top: 76px; overflow: hidden; }
 .m-hero-stage { position: absolute; inset: 0; transform: translate3d(0, calc(var(--hero-p, 0) * 18vh), 0) scale(calc(1 - var(--hero-p, 0) * 0.08)); opacity: calc(1 - var(--hero-p, 0) * 0.9); }
 /* the 3D stage: one fixed canvas behind the page (main isolates it, so the page paints above it); the poster is the same scene, pre-rendered */
 html.maison main { position: relative; isolation: isolate; }

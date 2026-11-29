@@ -47,7 +47,10 @@ const idx = () => two(++n);
       </h1>
       <p class="m-lead" data-hero style="--d:3">{S.hero.subtitle}</p>
       <div class="m-actions" data-hero style="--d:4">
-        <a href={BOOKING} class="m-btn m-btn-metal" data-magnetic><span>{BOOK_LABEL}</span></a>
+        {(S as any).leaks?.hero_cta ? <>
+          <a href="#leaks" class="m-btn m-btn-metal" data-magnetic><span>{(S as any).leaks.hero_cta}</span></a>
+          <a href={BOOKING} class="m-btn m-btn-ghost" data-magnetic><span>{BOOK_LABEL}</span></a>
+        </> : <a href={BOOKING} class="m-btn m-btn-metal" data-magnetic><span>{BOOK_LABEL}</span></a>}
         <TalkToDonna cls="m-btn m-btn-ghost" />
         {tel && webDonna && <a href={tel} class="m-btn m-btn-ghost" data-magnetic><span>Or call: {DEMO_PHONE}</span></a>}
       </div>
@@ -55,10 +58,12 @@ const idx = () => two(++n);
     </div>
   </div>
   <div class="m-wrap m-hero-foot" aria-hidden="true">
-    <span class="m-scroll"><span class="m-scroll-line"></span>Scroll</span>
+    <span class="m-scroll"><span class="m-scroll-line"></span>{(S as any).leaks?.hero_cta ? 'Your leak check below' : 'Scroll'}</span>
     {(S.hero.foot || PLACE) && <span>{S.hero.foot || PLACE}</span>}
   </div>
 </section>
+
+<LeakCalc idx={(S as any).leaks ? idx() : ''} />
 
 <div class="m-marquee" aria-hidden="true">
   <div class="m-marquee-track">
@@ -69,8 +74,6 @@ const idx = () => two(++n);
     ))}
   </div>
 </div>
-
-<LeakCalc idx={(S as any).leaks ? idx() : ''} />
 
 {chapters ? <Chapters /> : <TryDonna idx={(S as any).tryit ? idx() : ''} />}
 
@@ -153,7 +156,10 @@ const idx = () => two(++n);
           <p class="m-eyebrow"><span class="m-idx">{idx()}</span>{S.brand.name}</p>
           <h2 class="m-h2" id="offer-title">{S.offer.title}</h2>
           <p class="m-offer-text">{S.offer.text}</p>
-          <a href={BOOKING} class="m-btn m-btn-metal" data-magnetic><span>{BOOK_LABEL}</span></a>
+          {(S as any).leaks?.hero_cta ? <>
+          <a href="#leaks" class="m-btn m-btn-metal" data-magnetic><span>{(S as any).leaks.hero_cta}</span></a>
+          <a href={BOOKING} class="m-btn m-btn-ghost" data-magnetic><span>{BOOK_LABEL}</span></a>
+        </> : <a href={BOOKING} class="m-btn m-btn-metal" data-magnetic><span>{BOOK_LABEL}</span></a>}
         </div>
       </div>
     </div>

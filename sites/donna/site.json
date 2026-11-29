@@ -668,16 +668,16 @@
   "leaks": {
     "tagline": "Your leak check",
     "title": "How much is your business leaking?",
-    "subtitle": "Move the sliders to match your business. Every number below comes from yours; your free audit replaces these estimates with real ones.",
+    "subtitle": "Move the sliders to match your business. Every number comes from you. Your free audit swaps these guesses for real ones.",
     "value_label": "Average value of a new customer or job",
     "value_default": 250,
-    "close_label": "Share of lost opportunities that would have bought",
+    "close_label": "Out of every 10 people you miss, how many would have paid you?",
     "close_default": 30,
     "hourly_label": "What an hour of your team's time costs",
     "hourly_default": 30,
-    "result_label": "Revenue at risk",
+    "result_label": "What you could be losing",
     "cta": "Get your free Revenue Leak Audit",
-    "note": "An estimate from your own numbers, not a promise. Missed calls, leads and quotes use your close rate; no-shows use the full value; busywork uses your hourly cost.",
+    "note": "A rough guess from your own numbers, not a promise. Missed calls, unanswered leads and forgotten quotes only count the customers who would have paid. No-shows count the full job. Busywork counts your team's time.",
     "rows": [
       {
         "key": "calls",
@@ -739,6 +739,7 @@
         "kind": "weekly_hours",
         "href": "#solution-automation"
       }
-    ]
+    ],
+    "hero_cta": "See how much you're losing"
   }
 }
