@@ -572,3 +572,7 @@ html.maison .text-primary { color: var(--m-gold) !important; }
   .m-leak-ctrl input[type=range]::-moz-range-thumb { width: 28px; height: 28px; }
   .m-leak-ctrl output { font-size: 1.05rem; }
 }
+
+/* the opening headline (owner, Nov 28): bolder and more distinct than the section titles */
+.m-leak-first .m-h2 { font-weight: 600; font-size: clamp(2.9rem, 6.2vw, 5.6rem); line-height: 0.98; letter-spacing: -0.015em; color: #fffaf0;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), 0 0 22px rgba(0, 0, 0, 0.8), 0 0 34px color-mix(in oklab, var(--m-gold) 35%, transparent); }
