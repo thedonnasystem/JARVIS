@@ -2,9 +2,16 @@
 import favIcon from '~/assets/favicons/favicon.ico';
 import favIconSvg from '~/assets/favicons/favicon.svg';
 import appleTouchIcon from '~/assets/favicons/apple-touch-icon.png';
+import { SITE_DATA as SD } from '~/data/site';
+const B = ((SD as any).brand || {}) as any;   // a site's own icon (public/brand/) replaces the template's
 ---
 
-<link rel="shortcut icon" href={favIcon} />
-<link rel="icon" type="image/svg+xml" href={favIconSvg.src} />
-<link rel="mask-icon" href={favIconSvg.src} color="#8D46E7" />
-<link rel="apple-touch-icon" sizes="180x180" href={appleTouchIcon.src} />
+{B.icon ? <>
+  <link rel="icon" type="image/png" sizes="32x32" href={B.icon} />
+  <link rel="apple-touch-icon" sizes="180x180" href={B.apple_icon || B.icon} />
+</> : <>
+  <link rel="shortcut icon" href={favIcon} />
+  <link rel="icon" type="image/svg+xml" href={favIconSvg.src} />
+  <link rel="mask-icon" href={favIconSvg.src} color="#8D46E7" />
+  <link rel="apple-touch-icon" sizes="180x180" href={appleTouchIcon.src} />
+</>}

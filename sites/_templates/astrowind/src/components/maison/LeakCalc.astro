@@ -16,7 +16,8 @@ const close10 = Math.min(10, Math.max(1, Math.round((Number(L?.close_default) ||
 ---
 
 {rows.length > 0 && (
-  <section class:list={["m-sec m-leak", first && "m-leak-first"]} id="leaks" aria-labelledby="leak-title" data-scene="call">
+  <section class:list={["m-sec m-leak", first && "m-leak-first"]} id="leaks" aria-labelledby="leak-title" data-scene={first ? 'hero' : 'call'}>
+    {first && <div class="m-hero-stage" aria-hidden="true"><div class="m-poster"></div></div>}
     <div class="m-wrap">
       <header class="m-sec-head m-sec-head-split">
         <div>

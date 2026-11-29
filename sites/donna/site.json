@@ -9,7 +9,10 @@
   "brand": {
     "name": "Donna.AI",
     "primary": "#7a1428",
-    "accent": "#c9a24a"
+    "accent": "#c9a24a",
+    "logo": "/brand/donna-logo-64.png",
+    "icon": "/brand/donna-logo-32.png",
+    "apple_icon": "/brand/donna-logo-180.png"
   },
   "meta": {
     "title": "Donna.AI | Revenue growth and loss-prevention infrastructure",

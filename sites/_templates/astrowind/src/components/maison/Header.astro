@@ -1,6 +1,8 @@
 ---
 // Maison header: wordmark, hairline nav, magnetic metal CTA. Mobile menu is a <details> (works without JS).
 import Wordmark from './Wordmark.astro';
+import { SITE_DATA as SD } from '~/data/site';
+const LOGO = ((SD as any).brand?.logo as string) || '';   // the site's own logo (public/brand/), shown before the name
 import { headerData } from '~/navigation';
 import { BRAND } from '~/data/site';
 const { links, actions } = headerData;
@@ -10,7 +12,7 @@ const { links, actions } = headerData;
 <header class="m-header" data-m-header>
   <div class="m-progress" aria-hidden="true"><span data-m-progress></span></div>
   <div class="m-header-in">
-    <a href="/" class="m-brand" aria-label={`${BRAND} home`}><Wordmark /></a>
+    <a href="/" class="m-brand" aria-label={`${BRAND} home`}>{LOGO && <img src={LOGO} alt="" width="34" height="34" class="m-brand-logo" />}<Wordmark /></a>
     <nav class="m-nav" aria-label="Main">
       {links.map((l) => <a href={l.href}>{l.text}</a>)}
     </nav>
