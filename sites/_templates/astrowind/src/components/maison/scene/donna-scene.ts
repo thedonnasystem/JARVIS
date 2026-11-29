@@ -327,11 +327,16 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
   // Owner (Nov 28): the Donna coin replaces the crystal: the logo on both faces of a black-and-gold disc with a polished gold rim, spinning exactly
   // like the crystal did inside the same rings, sparks and light. ?core=crystal shows the old crystal.
   const coinMode = !/[?&]core=crystal\b/.test(location.search);
+  const COIN_ROT_DEG = 90;   // measured: 90 stands her upright as in the logo (head up, facing right)
   const coin = new THREE.Group();
+  const coinSpin = new THREE.Quaternion(), coinEuler = new THREE.Euler();
   if (coinMode) {
     const tex = new THREE.TextureLoader().load('/brand/donna-coin.png');
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
+    tex.center.set(0.5, 0.5);
+    const rotQ = /[?&]coinrot=(-?\d+)/.exec(location.search);
+    tex.rotation = ((rotQ ? +rotQ[1] : COIN_ROT_DEG) * Math.PI) / 180;   // the cylinder cap's UVs turn the picture: this stands her upright
     const face = new THREE.MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 2.2, metalness: 0.3, roughness: 0.4, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.55, transparent: true, alphaTest: 0.5 });
     const gold = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.gold[0], o.gold[1], o.gold[2]), metalness: 1, roughness: 0.22 });
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 0.08, 96, 1, false), [gold, face, face]);
@@ -592,7 +597,14 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
     gD.rotation.set(sp * 1.35 + 0.15, sp * 0.15, spin * 0.5);
     heart.rotation.y = time * 0.25;
     core.rotation.set(0.32, time * 0.22, 0.12);
-    if (coinMode) coin.rotation.set(0.32, time * 0.22, 0.12);   // the crystal's exact movement: a full, continuous spin
+    if (coinMode) {
+      // Owner (Nov 28): she stands upright (the instrument's tilt is cancelled for the coin) and spins on her vertical axis like a coin on its edge:
+      // a slow turn, and every 9 s a quick 1080 (three full turns, eased), so she always lands face-on again. ?coinface=1 holds her face-on (checks).
+      const P = 9, W = 1.7, p = time % P, flourish = Math.floor(time / P) * 6 * Math.PI + ease(clamp01(p / W)) * 6 * Math.PI;
+      const ang = /[?&]coinface=1\b/.test(location.search) ? 0 : time * 0.45 + flourish;
+      coinSpin.setFromEuler(coinEuler.set(0, ang, 0));
+      coin.quaternion.copy(inst.quaternion).invert().multiply(coinSpin);
+    }
     heart.scale.setScalar(1 + amp * 0.25 + kick * 0.35);
     heartU.uTime.value = time;
     heartU.uAmp.value = Math.max(amp, kick);
