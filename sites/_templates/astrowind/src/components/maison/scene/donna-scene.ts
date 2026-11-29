@@ -523,6 +523,7 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
       finalPass.uniforms.uRes.value.set(W * pr, H * pr);
     }
     measure();
+    try { if (!running) { update(0.016); draw(); } } catch { /* the first call runs before the loop and draw() exist */ }
   };
   resize();
   const ro = new ResizeObserver(() => measure());
@@ -608,6 +609,9 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
 
   // ----- adaptive quality: watch the frame time, step down (bloom -> resolution -> particle count -> stop) on slow GPUs
   let frames = 0, acc = 0, stopped = false, running = false, raf = 0, last = 0, prevNow = 0;
+  // Owner (Nov 28): the scene must always be there and moving. On a slow GPU the last step is no longer "stop on one frame" (a resize then wiped it
+  // and the page went black): it keeps animating at a lighter frame rate instead.
+  let minDt = 0;
   const degrade = () => {
     if (tier === 2) {
       tier = 1;
@@ -619,7 +623,7 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
       dprCap = 0.75;
       pg.setDrawRange(0, Math.floor(P / 2));
       resize();
-    } else { settle(); return; }
+    } else { minDt = 1 / 24; return; }
     o.onTier?.(tier);
   };
   // stop animating, but never freeze mid-intro: finish the intro and draw one settled frame for the current scroll position
@@ -633,17 +637,18 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
   const loop = (now: number) => {
     raf = 0;
     if (!running) return;
+    if (minDt && now - last < minDt * 1000) { raf = requestAnimationFrame(loop); return; }   // lighter frame rate on slow GPUs
     const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
     last = now;
     update(dt);
     draw();
     frames++;
-    if (frames > 10) {
+    if (frames > 10 && !minDt) {
       acc += (now - prevNow) / 1000;
       if (frames % 30 === 0) {
         const avg = acc / 30;
         acc = 0;
-        if (avg > 0.075 && tier === 1 && dprCap <= 0.8) settle(); // still far too slow after every step down: keep one finished frame
+        if (avg > 0.075 && tier === 1 && dprCap <= 0.8) minDt = 1 / 24;   // still slow after every step down: keep moving, lighter
         else if (avg > (tier === 2 ? 0.024 : 0.032)) degrade();
       }
     }
