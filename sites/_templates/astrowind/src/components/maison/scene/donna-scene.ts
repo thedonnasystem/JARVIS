@@ -183,6 +183,22 @@ const MOB: Record<string, State> = {
   ch6: S({ iy: 2.7, iz: -3.2, is: 0.8, spread: 0.4, orbit: 1, cz: 9.5, dim: 0.36 }),
 };
 
+// Owner (Nov 28): the instrument, the light and the sparks stay in the background of the WHOLE page while scrolling. Every state after the hero keeps
+// the instrument on screen (no drifting off the top or far away), bright enough to read as the backdrop, with its sparks out.
+const keepInView = (t: Record<string, State>, mob: boolean) => {
+  for (const [k, v] of Object.entries(t)) {
+    if (k === 'hero') continue;
+    v.dim = Math.max(v.dim, 0.78);
+    v.spread = Math.max(v.spread, 0.5);
+    v.iz = Math.max(v.iz, mob ? -3.2 : -3.4);
+    v.iy = Math.min(Math.max(v.iy, -1.6), mob ? 1.3 : 1.6);
+    v.ix = Math.min(Math.max(v.ix, mob ? -1.2 : -3.2), mob ? 1.2 : 3.2);
+  }
+  return t;
+};
+keepInView(DESK, false);
+keepInView(MOB, true);
+
 const ease = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt));
