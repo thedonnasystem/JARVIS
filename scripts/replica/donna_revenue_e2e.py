@@ -5,7 +5,8 @@ preconditions (outreach gate verified, mode auto_in_caps, Donna activated, /seta
 import os, sys, json
 WT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, WT); sys.path.insert(0, os.path.join(WT, "scripts", "replica"))
-os.environ.update(HQ_SUPABASE_URL="http://localhost", HQ_SUPABASE_SERVICE_KEY="x")
+os.environ.update(HQ_SUPABASE_URL="http://localhost", HQ_SUPABASE_SERVICE_KEY="x",
+                  DONNA_REPLIES="1", MAIL_REPLY_TO="donna@inbound.example")   # a real setup reads replies; without both, hq_mail holds every Donna email
 import hq
 from pg_adapter import PgAdapter
 url = os.environ["REPLICA_URL"]
@@ -88,7 +89,7 @@ check("Approve -> outbox approved", st == "approved", f"{out} / {st}")
 # 4. hq_mail sends it (provider faked): proves the subject column fix end to end
 sent = []
 hq_mail.configured = lambda: True
-hq_mail.hq_gatemark.attest = lambda: {"ok": True}
+hq_mail.hq_gatemark.attest = lambda **k: {"ok": True}
 hq_mail._post = lambda row: sent.append(row) or True
 class D: decision = "allow"
 hq_mail.hq_policy.authorize = lambda *a, **k: D()
@@ -116,5 +117,121 @@ txt = "Proposal drafted"
 pr = db.sql("select o.subject, o.body from fz_donna_rl.staged s join public.outbox o on o.id = s.outbox_id where o.subject like 'Your Donna.AI plan%'")
 check("proposal staged for approval", "Proposal drafted" in txt and len(pr) == 1 and "$497 a month" in pr[0]["body"], (txt, pr))
 check("/donna inbound renders", "Inbound, last 7 days" in R.inbound_text())
+
+# 7. Pat says yes and emails the setup answers: one line becomes the intake, then the client's own agent previews from it (no model, nothing created)
+import hq_donna_intake, hq_donna_agents
+it = hq_donna_intake.intake_cmd(f"{sid} | hours: mon-fri 7-6, sat 8-12; services: Drain cleaning $149 60min, Water heater install; "
+                                f"faq: Do you do emergencies? = Yes, 24/7 for burst pipes; urgent: 613 555 0111; city: Kanata")
+check("/donna intake saves the intake under the lead", "Intake saved for Pine Plumbing" in it and "open: mon, tue, wed, thu, fri, sat" in it, it)
+row = db.sql("select client_label, reception_config, open_items from fz_donna.intakes where lead_id = (select id from public.leads where email = 'pat@pineplumbing.example')")
+check("intake row: hours, prices, urgent number", len(row) == 1 and row[0]["reception_config"]["hours"]["fri"] == [["07:00", "18:00"]]
+      and row[0]["reception_config"]["services"][0]["price_cents"] == 14900 and row[0]["reception_config"]["escalation_number"] == "+16135550111", row)
+pv = hq_donna_agents.agent_cmd("Pine Plumbing")
+check("/donna agent previews from the saved intake", "Donna agent for Pine Plumbing" in pv and "create" in pv, pv)
+# 8. the owner closes Pat: the stuck list moves her from "audit, no proposal" to "intake saved, agent not created" (one command each)
+won = R.won_cmd(f"{sid} front-desk 497")
+check("/donna won records the deal", won.startswith("Won: Pine Plumbing"), won)
+ob = db.sql("select m.id from public.owner_messages m join public.outbox o on o.id = m.ref_id where m.ref_table = 'outbox' and m.needs_decision "
+            "and o.to_ref = 'pat@pineplumbing.example' and o.status = 'draft' order by m.created_at desc limit 1")
+check("won: the welcome email waits for the owner's tap", len(ob) == 1, ob)
+if ob:
+    hq_commands.apply_decision(ob[0]["id"], True)
+    res = hq_mail.deliver_approved()
+    pl = db.sql("select status from public.leads where email = 'pat@pineplumbing.example'")[0]
+    check("a sent welcome email never drags a won client back to 'contacted' (no audit follow-ups to a client)", res.get("sent") == 1 and pl["status"] == "won", (res, pl))
+st = R.stuck_rows(hq_donna._rpc_default)
+check("stuck list: Pat's phone agent is the next step", any(r["kind"] == "intake_no_agent" and r["client_label"] == "Pine Plumbing" for r in st)
+      and not any(r["kind"] in ("won_no_intake", "audit_no_proposal") and r["name"] == "Pine Plumbing" for r in st), st)
+check("/donna stuck text names the command", "/donna agent Pine Plumbing" in (R.stuck_text(st) or ""), R.stuck_text(st))
+# 9. an audit booked on the website calendar (Cal.com) becomes a booked lead; the owner's other bookings never come in
+now_iso = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+CAL = {"status": "success", "data": [
+    {"uid": "e2eaud1", "status": "accepted", "eventTypeId": 77, "eventType": {"id": 77, "slug": "revenue-leak-audit"}, "start": "2026-12-03T15:00:00Z", "createdAt": now_iso,
+     "attendees": [{"name": "Rae Moss", "email": "rae@mossroofing.example"}], "bookingFieldsResponses": {"business": "Moss Roofing", "notes": "Quotes go cold"}},
+    {"uid": "e2epersonal", "status": "accepted", "eventTypeId": 5, "eventType": {"id": 5, "slug": "dentist"}, "start": "2026-12-04T15:00:00Z", "createdAt": now_iso,
+     "attendees": [{"name": "Owner", "email": "owner-personal@example.invalid"}]}]}
+CENV = dict(ENV, CALCOM_API_KEY="cal_test", DONNA_BOOKING_URL="https://cal.com/donna-ai/revenue-leak-audit")
+rc = R.sync(env=CENV, http=lambda m, u, h, b=None: CAL if "cal.com" in u else http(m, u, h, b))
+rae = db.sql("select status, consent_basis, source, notes from public.leads where email = 'rae@mossroofing.example'")
+check("calendar booking: a booked lead, implied consent", len(rae) == 1 and rae[0]["status"] == "booked" and rae[0]["consent_basis"] == "implied_inquiry"
+      and rae[0]["source"] == "donna:booking" and "booked on the website calendar" in rae[0]["notes"], (rc, rae))
+check("calendar booking: the owner's other bookings never come in", not db.sql("select 1 from public.leads where email = 'owner-personal@example.invalid'"))
+# 10. Pat's line goes live, she stops paying, pays again, then leaves: pause / resume / cancel move her Retell number and her monthly report (Client Lifecycle v1)
+NUMS = [{"phone_number": "+16135550142", "inbound_agents": [{"agent_id": "agent_e2e001", "weight": 1}]}]
+RCALLS = []
+def rhttp(method, url, headers, body=None):
+    RCALLS.append((method, url.rsplit("/", 1)[-1], body))
+    if url.endswith("/create-retell-llm"): return {"llm_id": "llm_e2e001"}
+    if url.endswith("/create-agent"): return {"agent_id": "agent_e2e001"}
+    if url.endswith("/list-phone-numbers"): return NUMS
+    if "/update-phone-number/" in url: NUMS[0]["inbound_agents"] = (body or {}).get("inbound_agents"); return {}
+    return []
+intake = hq_donna._rpc_default("donna_intake_for_agent", {"p_ref": "Pine Plumbing"})
+code = hq_donna_agents.spec_sha(hq_donna_agents.spec(intake))[:6]
+mk = hq_donna_agents.agent_cmd(f"Pine Plumbing create {code}", env={"RETELL_API_KEY": "k"}, http=rhttp)
+check("/donna agent create records Pat's agent", "agent_e2e001" in mk, mk)
+def lc(verb, note=""):
+    a = next(x for x in hq_donna._rpc_default("donna_client_agents", {}) if x["client_label"] == "Pine Plumbing")
+    return hq_donna_agents.client_cmd(f"Pine Plumbing {verb} {hq_donna_agents.lifecycle_code(a, verb)}" + (f" | {note}" if note else ""),
+                                      env={"RETELL_API_KEY": "k"}, http=rhttp)
+out = lc("pause", "unpaid since Dec 1")
+row = db.sql("select status, status_note, detached from fz_donna_ca.agents where retell_agent_id = 'agent_e2e001'")[0]
+check("pause: Donna is off Pat's number, the exact binding is kept", NUMS[0]["inbound_agents"] is None and row["status"] == "paused"
+      and row["detached"][0]["inbound_agents"] == [{"agent_id": "agent_e2e001", "weight": 1}], (out, row, NUMS))
+import datetime as _dt
+class _Ctx:
+    def check(self, a): pass
+    def rpc(self, name, args): return hq_donna._rpc_default(name, args)
+rr = hq_donna_agents.client_report_run(_Ctx(), {}, env={"RETELL_API_KEY": "k"}, http=rhttp, today=_dt.date.today())
+check("paused: no monthly report is drafted", rr["results"] == [], rr)
+out = lc("resume")
+check("resume: the number answers with Pat's agent again", NUMS[0]["inbound_agents"] == [{"agent_id": "agent_e2e001", "weight": 1}] and "active again" in out, (out, NUMS))
+out = lc("cancel", "moved to another provider")
+ev = db.sql("select string_agg(to_status, ',' order by created_at) s from fz_donna_ca.status_events")[0]["s"]
+check("cancel: final, history paused,active,cancelled, Stripe left to the owner", ev == "paused,active,cancelled" and NUMS[0]["inbound_agents"] is None
+      and "Stripe" in out and not any("stripe" in c[1] for c in RCALLS), (out, ev))
+check("cancelled: resume refused", "onboarded again" in hq_donna_agents.client_cmd("Pine Plumbing resume", env={"RETELL_API_KEY": "k"}, http=rhttp))
+check("/donna clients counts the churn", "0 active, 0 paused, 1 cancelled (1 in the last 30 days)" in hq_donna_agents.clients_text(), hq_donna_agents.clients_text())
+# 11. Rae cancels her calendar audit: Donna records it, Rae leaves "booked" (no proposal nag), and ONE "pick a new time" email waits for the owner's tap (Booking Misses v1)
+CANC = {"status": "success", "data": [dict(CAL["data"][0], status="cancelled", start=(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+                                                                                   + __import__("datetime").timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))]}
+def chttp(m, u, h, b=None):
+    if "cal.com" in u:
+        return CANC if "status=cancelled" in u else {"status": "success", "data": []}
+    return http(m, u, h, b)
+rs = R.sync(env=CENV, http=chttp)
+rae = db.sql("select id, status from public.leads where email = 'rae@mossroofing.example'")[0]
+check("cancelled audit: recorded, Rae leaves 'booked'", rs.get("missed") == 1 and rae["status"] == "replied", (rs, rae))
+check("cancelled audit: /donna stuck no longer asks for Rae's proposal", not any(r.get("name") == "Moss Roofing" for r in R.stuck_rows(hq_donna._rpc_default)))
+posted = []
+tk = R.tick_once(env=dict(CENV, DONNA_AUTODRAFT="1"), http=chttp, approve=lambda o, label: posted.append((o, label)) or "M", brief=lambda t: None)
+rb = db.sql("select s.purpose, o.subject, o.status from fz_donna_rl.staged s join public.outbox o on o.id = s.outbox_id where s.lead_id = %s", (rae["id"],))
+check("one rebook email for Rae waits for the owner's tap (no 'thanks for booking')", [r["purpose"] for r in rb] == ["rebook"] and rb[0]["status"] == "draft"
+      and any("cancelled or missed" in l for _, l in posted), (rb, posted, tk.get("runs")))
+tk2 = R.tick_once(env=dict(CENV, DONNA_AUTODRAFT="1"), http=chttp, approve=lambda o, label: posted.append((o, label)) or "M", brief=lambda t: None)
+check("the next tick drafts nothing more for Rae", len(db.sql("select 1 from fz_donna_rl.staged where lead_id = %s", (rae["id"],))) == 1)
+# 12. Lee gets a proposal, it is sent, and she goes quiet: three days later Donna drafts ONE follow-up for the owner's tap (Proposal Follow-ups v1)
+hq_donna._rpc_default("donna_ingest_inbound", {"p_source": "booking", "p_ref": "cal-e2elee", "p_received_at": now_iso, "p_person": "Lee Ash", "p_business": "Ash Electric",
+                       "p_email": "lee@ashelectric.example", "p_phone": None, "p_marketing_consent": False, "p_consent_version": None, "p_booked": True,
+                       "p_appointment": "Mon", "p_leak_estimate": None, "p_summary": None, "p_appointment_at": None})
+lsid = db.sql("select short_id from public.leads where email = 'lee@ashelectric.example'")[0]["short_id"]
+pt = R.proposal_cmd(f"{lsid} growth 797 | quotes never chased")
+pm = db.sql("select m.id from public.owner_messages m join public.outbox o on o.id = m.ref_id where m.ref_table = 'outbox' and m.needs_decision "
+            "and o.to_ref = 'lee@ashelectric.example' and o.status = 'draft'")
+check("Lee's proposal waits for the owner's tap", "Proposal drafted" in pt and len(pm) == 1, (pt, pm))
+if pm:
+    hq_commands.apply_decision(pm[0]["id"], True)
+    dr = hq_mail.deliver_approved()
+    lee = db.sql("select l.status, o.sent_at from public.leads l join public.outbox o on o.lead_id = l.id where l.email = 'lee@ashelectric.example' and o.status = 'sent'")
+    check("the proposal is sent and Lee stays booked (no cold chain)", dr.get("sent") == 1 and lee and lee[0]["status"] == "booked" and lee[0]["sent_at"], (dr, lee))
+    R.tick_once(env=ENV, http=http)
+    check("no follow-up before 3 days", not db.sql("select 1 from fz_donna_rl.staged where purpose = 'proposal_followup'"))
+    db.sql("update public.outbox set sent_at = now() - interval '4 days' where to_ref = 'lee@ashelectric.example' and status = 'sent'")
+    db.sql("update fz_donna_rl.inbound set received_at = now() - interval '10 days' where ref = 'cal-e2elee'")     # her booking came before the proposal
+    R.tick_once(env=ENV, http=http)
+    pf = db.sql("select o.subject, o.status from fz_donna_rl.staged s join public.outbox o on o.id = s.outbox_id where s.purpose = 'proposal_followup'")
+    check("3 days later: one proposal follow-up waits for the owner's tap", len(pf) == 1 and pf[0]["status"] == "draft" and "proposal" in pf[0]["subject"].lower(), pf)
+    R.tick_once(env=ENV, http=http)
+    check("the next tick adds nothing while it waits", len(db.sql("select 1 from fz_donna_rl.staged where purpose = 'proposal_followup'")) == 1)
 print("E2E RESULT:", "ALL PASSED" if not fails else f"FAILED {fails}")
 sys.exit(1 if fails else 0)

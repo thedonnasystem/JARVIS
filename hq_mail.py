@@ -36,6 +36,12 @@ def live() -> bool:
 
 
 DONNA = "donna"
+
+
+def replies_ready() -> bool:
+    """Donna's emails promise "reply unsubscribe and we will not contact you again": that is only true while the reply poller reads the receiving address
+    (hq_donna_replies: DONNA_REPLIES=1, MAIL_REPLY_TO). Without both, no Donna email is sent (CASL: an unsubscribe must be honoured)."""
+    return os.environ.get("DONNA_REPLIES") == "1" and bool((os.environ.get("MAIL_REPLY_TO") or "").strip())
 PLACEHOLDER = "[ADD YOUR BUSINESS MAILING ADDRESS - required by CASL]"
 
 
@@ -209,6 +215,9 @@ def _provider(payload: dict, idempotency_key: str | None = None) -> bool:
         return False
 
 
+PROSPECTING = ("new", "drafted", "approved_to_send", "sent", "contacted")   # stages where a sent email means "contacted, follow up in 3 days"
+
+
 def _mark_sent(row: dict) -> None:
     now = datetime.now(timezone.utc).isoformat()
     body = {"status": "sent", "sent_at": now, "sent_by": "system"}
@@ -218,9 +227,14 @@ def _mark_sent(row: dict) -> None:
         body.pop("sent_by")
         hq._request("PATCH", f"/rest/v1/outbox?id=eq.{_q(row['id'])}&status=eq.approved", body, prefer="return=minimal")
     if row.get("lead_id"):
+        # Only a lead still being prospected becomes 'contacted' with a follow-up in 3 days. A lead further along (booked an audit, replied, got a proposal,
+        # won, a client getting its monthly report, lost) keeps its stage and gets no "book your free audit" follow-ups: only last_contact_at moves.
         due = (datetime.now(timezone.utc) + timedelta(days=3)).date().isoformat()
-        hq._request("PATCH", f"/rest/v1/leads?id=eq.{_q(row['lead_id'])}",
+        lead = _q(row["lead_id"])
+        hq._request("PATCH", f"/rest/v1/leads?id=eq.{lead}&status=in.({','.join(PROSPECTING)})",
                     {"status": "contacted", "last_contact_at": now, "next_followup_at": due}, prefer="return=minimal")
+        hq._request("PATCH", f"/rest/v1/leads?id=eq.{lead}&status=not.in.({','.join(PROSPECTING)})",
+                    {"last_contact_at": now}, prefer="return=minimal")
 
 
 def _claim(row: dict) -> bool:
@@ -278,6 +292,8 @@ def deliver_approved(limit: int = 5) -> dict:
             if suppressed(row.get("to_ref")):  # opt-out is per ADDRESS, across ventures (CASL); fails closed on any error
                 out["skipped"] += 1; continue
             slug = venture_slug(row.get("venture_id"))
+            if slug == DONNA and not replies_ready():           # no unsubscribe could be read: hold every Donna email (it stays approved, nothing is lost)
+                out["skipped"] += 1; out["held_no_replies"] = out.get("held_no_replies", 0) + 1; continue
             if profile_refusal(row, profile(slug), slug):
                 out["skipped"] += 1; continue
             d = hq_policy.authorize(row.get("agent") or "donna-ops", "send_email", ref=row["id"])

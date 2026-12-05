@@ -19852,6 +19852,483 @@ begin
 end $$;
 revoke all on function public.donna_unseen_messages(text[]) from public, anon, authenticated;
 
+-- ===== 20261213_donna_nudges_v1.sql =====
+-- FENDEZY GROUP: "Donna Nudges v1": the deals that are stuck on the OWNER's next step, so none of them goes cold. READ-ONLY.
+-- ADDITIVE, after Donna Replies v1 (20261212). Design: docs/architecture/DONNA_NUDGES_V1.md.
+--   * donna_stuck_deals (service path; works while Donna is dormant, because it only reads): one row per lead waiting on the owner, oldest first:
+--       audit_no_proposal  booked more than a day ago, no proposal drafted yet           -> /donna proposal
+--       won_no_intake      won, no onboarding intake saved yet                            -> /donna intake (after the welcome email's answers)
+--       intake_no_agent    an intake is saved, the client's phone agent is not created     -> /donna agent
+--     Each row: kind, lead short id, business name, since (when it got stuck), client label (intake only). No contact data.
+-- Nothing here writes, sends, pays or deploys. Ordered BEFORE the lockdown. Safe to re-run.
+
+set lock_timeout = '5s';
+
+create or replace function public.donna_stuck_deals(p_limit integer default 10) returns jsonb
+language plpgsql stable security definer set search_path to 'pg_catalog' as $$
+declare v_v uuid := fz_donna.donna_venture(); n integer := least(greatest(coalesce(p_limit, 10), 1), 50);
+begin
+  perform fz_donna.guard();
+  return coalesce((select jsonb_agg(to_jsonb(x) order by x.since) from (
+    select * from (
+      select 'audit_no_proposal'::text kind, l.short_id, l.name, coalesce((select min(i.received_at) from fz_donna_rl.inbound i where i.lead_id = l.id and i.booked), l.created_at) since,
+             null::text client_label
+        from public.leads l
+       where l.venture_id = v_v and l.status = 'booked' and not l.do_not_contact
+         and not exists (select 1 from fz_donna_rl.staged s where s.lead_id = l.id and s.purpose = 'proposal')
+         and not exists (select 1 from fz_donna.drafts d where d.lead_id = l.id and d.status = 'draft')      -- a draft already queued for this lead (it stages on retry)
+      union all
+      select 'won_no_intake', l.short_id, l.name, coalesce((select max(d.updated_at) from public.deals d where d.lead_id = l.id and d.stage = 'won'), l.created_at), null
+        from public.leads l
+       where l.venture_id = v_v and l.status = 'won'
+         and not exists (select 1 from fz_donna.intakes t where t.lead_id = l.id)
+      union all
+      select 'intake_no_agent', l.short_id, coalesce(l.name, t.client_label), t.created_at, t.client_label
+        from (select distinct on (coalesce(t.lead_id::text, t.client_label)) t.* from fz_donna.intakes t
+               where t.status in ('draft', 'owner_approved') order by coalesce(t.lead_id::text, t.client_label), t.created_at desc) t
+        left join public.leads l on l.id = t.lead_id
+       where not exists (select 1 from fz_donna_ca.agents a where a.intake_id = t.id)
+         and (l.id is null or l.status = 'won')
+    ) s
+    where s.kind <> 'audit_no_proposal' or s.since < now() - interval '1 day'
+    order by s.since limit n) x), '[]'::jsonb);
+end $$;
+revoke all on function public.donna_stuck_deals(integer) from public, anon, authenticated;
+
+-- ===== 20261214_donna_bookings_v1.sql =====
+-- FENDEZY GROUP: "Donna Bookings v1": an audit booked on the website calendar (Cal.com) enters Donna's pipeline like a form or a call does.
+-- ADDITIVE, after Donna Nudges v1 (20261213). Design: docs/architecture/DONNA_BOOKINGS_V1.md.
+--   * fz_donna_rl.inbound.source also accepts 'booking' (the check is widened), and a new nullable appointment_at keeps WHEN the audit is (a calendar booking
+--     knows it; a call's spoken time stays text only).
+--   * donna_ingest_inbound: the SAME function as Donna Revenue Loop v1 (20261210), with three changes only: 'booking' is an allowed source, its CRM note
+--     says "booked on the website calendar", and an optional last argument p_appointment_at (default null, so every existing caller is unchanged) is stored.
+--   * donna_stuck_deals: the SAME function as Donna Nudges v1 (20261213), except that "no proposal yet" counts from the audit's own time when it is known:
+--     a calendar booking made today for next week is not stuck until a day after the audit. Consent rules are unchanged: a booking is an inquiry (implied, 6 months); express consent still comes ONLY
+--     from the website form's own box. Suppression, do-not-contact and dedupe per source + ref are unchanged.
+-- PULL only (hq_donna_revenue.calcom_items reads upcoming bookings with the owner's key). No new endpoint. Nothing here sends, pays or deploys.
+-- Ordered BEFORE the lockdown. Safe to re-run. Rollback: ops/rollback_donna_bookings.sql.
+
+set lock_timeout = '5s';
+
+do $$
+declare c text;
+begin
+  select conname into c from pg_constraint
+   where conrelid = 'fz_donna_rl.inbound'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%source%website_form%';
+  if c is not null and pg_get_constraintdef((select oid from pg_constraint where conname = c and conrelid = 'fz_donna_rl.inbound'::regclass)) not like '%booking%' then
+    execute format('alter table fz_donna_rl.inbound drop constraint %I', c);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'fz_donna_rl.inbound'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%booking%') then
+    alter table fz_donna_rl.inbound add constraint inbound_source_check check (source in ('website_form', 'web_call', 'phone_call', 'booking'));
+  end if;
+end $$;
+alter table fz_donna_rl.inbound add column if not exists appointment_at timestamptz;
+
+drop function if exists public.donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text);
+create or replace function public.donna_ingest_inbound(p_source text, p_ref text, p_received_at timestamptz, p_person text, p_business text, p_email text,
+                                                       p_phone text, p_marketing_consent boolean, p_consent_version text, p_booked boolean, p_appointment text,
+                                                       p_leak_estimate text, p_summary text, p_appointment_at timestamptz default null) returns jsonb
+language plpgsql security definer set search_path to 'pg_catalog' as $$
+declare v_v uuid := fz_donna.donna_venture(); v_email text := nullif(lower(btrim(coalesce(p_email, ''))), ''); v_phone text := public.normalize_phone(p_phone);
+        v_person text := nullif(left(regexp_replace(btrim(coalesce(p_person, '')), '\s+', ' ', 'g'), 120), '');
+        v_biz text := nullif(left(regexp_replace(btrim(coalesce(p_business, '')), '\s+', ' ', 'g'), 160), '');
+        l public.leads; v_lead uuid; v_new boolean := false; v_basis text; v_supp boolean := false; v_status text; v_note text; v_in uuid; v_express boolean := coalesce(p_marketing_consent, false);
+begin
+  perform fz_donna.guard();
+  if v_v is null then raise exception 'refused: no donna venture'; end if;
+  if p_source is null or p_source not in ('website_form', 'web_call', 'phone_call', 'booking') then raise exception 'refused: unknown inbound source %', p_source; end if;
+  if p_ref is null or p_ref !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,99}$' then raise exception 'refused: bad inbound ref'; end if;
+  if p_received_at is null or p_received_at > clock_timestamp() + interval '5 minutes' or p_received_at < clock_timestamp() - interval '90 days' then
+    raise exception 'refused: received_at must be within the last 90 days'; end if;
+  if v_express and p_source <> 'website_form' then raise exception 'refused: express consent comes only from the website form''s own box'; end if;
+  if v_express and coalesce(p_consent_version, '') !~ '^[A-Za-z0-9._-]{1,60}$' then raise exception 'refused: express consent needs the wording version the form showed'; end if;
+  if v_email is not null and v_email !~ '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$' then v_email := null; end if;
+  if exists (select 1 from fz_donna_rl.inbound where source = p_source and ref = p_ref) then
+    return jsonb_build_object('duplicate', true, 'lead', (select lead_id from fz_donna_rl.inbound where source = p_source and ref = p_ref));
+  end if;
+  v_supp := (v_email is not null and public.is_suppressed(v_email)) or (v_phone is not null and public.ffm_is_phone_suppressed(v_phone));
+  if v_email is not null or v_phone is not null then
+    select * into l from public.leads where venture_id = v_v and ((v_email is not null and lower(email) = v_email) or (v_phone is not null and public.normalize_phone(phone) = v_phone))
+     order by created_at limit 1;
+    v_basis := case when v_express then 'express_web_form' else 'implied_inquiry' end;
+    v_note := left(case p_source when 'website_form' then 'website form' when 'web_call' then 'talked to Donna on the website' when 'booking' then 'booked on the website calendar' else 'called the Donna line' end
+                   || ' ' || to_char(p_received_at at time zone 'America/Toronto', 'YYYY-MM-DD') || ' (ref ' || p_ref || ')'
+                   || case when v_express then ', ticked the marketing box (wording ' || p_consent_version || ')' else ', inquiry only (implied consent 6 months)' end
+                   || case when coalesce(p_booked, false) then ', booked the audit' || coalesce(' ' || left(p_appointment, 80), '') else '' end
+                   || case when v_person is not null and v_biz is not null then ', contact ' || v_person else '' end, 400);
+    if l.id is null then
+      insert into public.leads (venture_id, name, email, phone, source, status, consent_basis, do_not_contact, notes)
+        values (v_v, coalesce(v_biz, v_person, 'Website inquiry'), v_email, v_phone, 'donna:' || p_source,
+                case when coalesce(p_booked, false) then 'booked' else 'new' end, v_basis, v_supp, v_note)
+        returning id into v_lead;
+      v_new := true; v_status := case when coalesce(p_booked, false) then 'booked' else 'new' end;
+    else
+      v_lead := l.id;
+      v_status := case when l.do_not_contact or l.status in ('do_not_contact', 'won', 'lost') then l.status
+                       when coalesce(p_booked, false) then 'booked'
+                       when l.status in ('drafted', 'approved_to_send', 'sent', 'contacted') then 'replied'
+                       else l.status end;
+      update public.leads set
+          status = v_status,
+          consent_basis = case when v_express and coalesce(consent_basis, '') not like 'express%' then 'express_web_form'
+                               when nullif(btrim(coalesce(consent_basis, '')), '') is null then v_basis else consent_basis end,
+          do_not_contact = do_not_contact or v_supp,
+          email = coalesce(email, v_email), phone = coalesce(phone, v_phone),
+          notes = left(coalesce(notes || E'\n', '') || v_note, 2000)
+        where id = l.id;
+    end if;
+  end if;
+  insert into fz_donna_rl.inbound (source, ref, lead_id, person, business, booked, appointment, marketing_consent, consent_version, leak_estimate, summary, received_at,
+                                   appointment_at)
+    values (p_source, p_ref, v_lead, v_person, v_biz, coalesce(p_booked, false), left(nullif(btrim(coalesce(p_appointment, '')), ''), 120), v_express,
+            case when v_express then p_consent_version end, left(nullif(btrim(coalesce(p_leak_estimate, '')), ''), 900), left(nullif(btrim(coalesce(p_summary, '')), ''), 1200), p_received_at,
+            case when coalesce(p_booked, false) and p_appointment_at between p_received_at - interval '1 day' and clock_timestamp() + interval '400 days' then p_appointment_at end)
+    returning id into v_in;
+  insert into public.audit_log (actor, action, target, detail)
+    values ('donna:inbound', 'donna_inbound', coalesce('leads/' || v_lead, 'fz_donna_rl.inbound/' || v_in),
+            jsonb_build_object('source', p_source, 'new_lead', v_new, 'booked', coalesce(p_booked, false), 'express', v_express, 'suppressed', v_supp));
+  return jsonb_build_object('duplicate', false, 'inbound', v_in, 'lead', v_lead, 'new_lead', v_new, 'status', v_status, 'do_not_contact', coalesce(v_supp or l.do_not_contact, v_supp),
+                            'contactable', v_lead is not null and not v_supp and not coalesce(l.do_not_contact, false));
+end $$;
+revoke all on function public.donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text, timestamptz) from public, anon, authenticated;
+
+-- "no proposal yet" counts from the audit itself when its time is known (otherwise from the booking, as in Nudges v1)
+create or replace function public.donna_stuck_deals(p_limit integer default 10) returns jsonb
+language plpgsql stable security definer set search_path to 'pg_catalog' as $$
+declare v_v uuid := fz_donna.donna_venture(); n integer := least(greatest(coalesce(p_limit, 10), 1), 50);
+begin
+  perform fz_donna.guard();
+  return coalesce((select jsonb_agg(to_jsonb(x) order by x.since) from (
+    select * from (
+      select 'audit_no_proposal'::text kind, l.short_id, l.name, coalesce((select min(coalesce(i.appointment_at, i.received_at)) from fz_donna_rl.inbound i where i.lead_id = l.id and i.booked), l.created_at) since,
+             null::text client_label
+        from public.leads l
+       where l.venture_id = v_v and l.status = 'booked' and not l.do_not_contact
+         and not exists (select 1 from fz_donna_rl.staged s where s.lead_id = l.id and s.purpose = 'proposal')
+         and not exists (select 1 from fz_donna.drafts d where d.lead_id = l.id and d.status = 'draft')      -- a draft already queued for this lead (it stages on retry)
+      union all
+      select 'won_no_intake', l.short_id, l.name, coalesce((select max(d.updated_at) from public.deals d where d.lead_id = l.id and d.stage = 'won'), l.created_at), null
+        from public.leads l
+       where l.venture_id = v_v and l.status = 'won'
+         and not exists (select 1 from fz_donna.intakes t where t.lead_id = l.id)
+      union all
+      select 'intake_no_agent', l.short_id, coalesce(l.name, t.client_label), t.created_at, t.client_label
+        from (select distinct on (coalesce(t.lead_id::text, t.client_label)) t.* from fz_donna.intakes t
+               where t.status in ('draft', 'owner_approved') order by coalesce(t.lead_id::text, t.client_label), t.created_at desc) t
+        left join public.leads l on l.id = t.lead_id
+       where not exists (select 1 from fz_donna_ca.agents a where a.intake_id = t.id)
+         and (l.id is null or l.status = 'won')
+    ) s
+    where s.kind <> 'audit_no_proposal' or s.since < now() - interval '1 day'
+    order by s.since limit n) x), '[]'::jsonb);
+end $$;
+revoke all on function public.donna_stuck_deals(integer) from public, anon, authenticated;
+
+-- ===== 20261215_donna_client_lifecycle_v1.sql =====
+-- FENDEZY GROUP: "Donna Client Lifecycle v1": a paying client's Donna phone agent can be PAUSED (unpaid, on hold), RESUMED or CANCELLED (churned), so a client
+-- who stops paying stops costing call minutes and stops getting monthly reports. ADDITIVE, after Donna Bookings v1 (20261214). Design: docs/architecture/DONNA_CLIENT_LIFECYCLE_V1.md.
+--   * fz_donna_ca.agents gains status ('active' | 'paused' | 'cancelled', default 'active' so every existing agent is unchanged), status_at, status_note and
+--     detached: the exact Retell phone-number bindings (number + its inbound_agents entries) the bot removed, so a resume puts back exactly what was there.
+--   * fz_donna_ca.status_events: one row per change (the churn history). Never updated or deleted here.
+--   * donna_set_client_status: active -> paused | cancelled, paused -> active | cancelled. Cancelled is final (a returning client is onboarded again).
+--     It records what the bot already did on Retell after the owner typed the confirm code in Telegram, so it refuses only bad transitions and does NOT
+--     require Donna to be active: stopping a client's line must work even while Donna is dormant.
+--   * donna_client_agents: the SAME list as Client Agents v1 (20261211) plus status, status_at, status_note, detached.
+--   * donna_record_client_report: the SAME function as Client Agents v1, except it refuses an agent that is not active (no report for a paused or cancelled client).
+-- Nothing here sends, pays, deploys or deletes. Payments stay in Stripe: the owner cancels a client's subscription there himself.
+-- Service path only. Ordered BEFORE the lockdown. Safe to re-run. Rollback: ops/rollback_donna_client_lifecycle.sql.
+
+set lock_timeout = '5s';
+
+alter table fz_donna_ca.agents add column if not exists status text not null default 'active';
+alter table fz_donna_ca.agents add column if not exists status_at timestamptz;
+alter table fz_donna_ca.agents add column if not exists status_note text;
+alter table fz_donna_ca.agents add column if not exists detached jsonb not null default '[]'::jsonb;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'fz_donna_ca.agents'::regclass and conname = 'agents_status_check') then
+    alter table fz_donna_ca.agents add constraint agents_status_check check (status in ('active', 'paused', 'cancelled'));
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'fz_donna_ca.agents'::regclass and conname = 'agents_status_note_check') then
+    alter table fz_donna_ca.agents add constraint agents_status_note_check check (status_note is null or length(status_note) <= 300);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'fz_donna_ca.agents'::regclass and conname = 'agents_detached_check') then
+    alter table fz_donna_ca.agents add constraint agents_detached_check check (jsonb_typeof(detached) = 'array' and length(detached::text) <= 8000);
+  end if;
+end $$;
+
+create table if not exists fz_donna_ca.status_events (
+  id uuid primary key default gen_random_uuid(),
+  agent_id uuid not null references fz_donna_ca.agents (id),
+  from_status text not null,
+  to_status text not null check (to_status in ('active', 'paused', 'cancelled')),
+  note text check (note is null or length(note) <= 300),
+  numbers jsonb not null default '[]'::jsonb check (jsonb_typeof(numbers) = 'array' and length(numbers::text) <= 8000),
+  created_at timestamptz not null default now()
+);
+revoke all on fz_donna_ca.status_events from public;
+create index if not exists status_events_agent on fz_donna_ca.status_events (agent_id, created_at);
+
+-- p_detached: for pause/cancel, the bindings the bot removed on Retell: [{"number": "+16135550100", "inbound_agents": [{"agent_id": ..., "weight": 1}, ...]}, ...]
+create or replace function public.donna_set_client_status(p_agent uuid, p_status text, p_note text, p_detached jsonb) returns jsonb
+language plpgsql security definer set search_path to 'pg_catalog' as $$
+declare a fz_donna_ca.agents; v_det jsonb := coalesce(p_detached, '[]'::jsonb); v_note text := nullif(left(btrim(coalesce(p_note, '')), 300), '');
+begin
+  perform fz_donna.guard();
+  select * into a from fz_donna_ca.agents where id = p_agent for update;
+  if a.id is null then raise exception 'refused: unknown client agent' using errcode = '42501'; end if;
+  if p_status not in ('active', 'paused', 'cancelled') then raise exception 'refused: unknown status %', left(coalesce(p_status, ''), 20) using errcode = '42501'; end if;
+  if a.status = 'cancelled' then raise exception 'refused: % is cancelled (a returning client is onboarded again)', a.client_label using errcode = '42501'; end if;
+  if a.status = p_status then raise exception 'refused: % is already %', a.client_label, p_status using errcode = '42501'; end if;
+  if jsonb_typeof(v_det) <> 'array' or length(v_det::text) > 8000
+     or exists (select 1 from jsonb_array_elements(v_det) e where jsonb_typeof(e) <> 'object' or coalesce(e ->> 'number', '') !~ '^\+[1-9][0-9]{6,14}$'
+                                                              or jsonb_typeof(e -> 'inbound_agents') <> 'array') then
+    raise exception 'refused: detached must be a list of {number, inbound_agents}' using errcode = '42501';
+  end if;
+  insert into fz_donna_ca.status_events (agent_id, from_status, to_status, note, numbers)
+    values (a.id, a.status, p_status, v_note, case when p_status = 'active' then a.detached else v_det end);
+  update fz_donna_ca.agents
+     set status = p_status, status_at = now(), status_note = v_note,
+         detached = case when p_status = 'active' then '[]'::jsonb when a.status = 'paused' then a.detached || v_det else v_det end
+   where id = a.id;
+  insert into public.audit_log (actor, action, target, detail)
+    values ('office:donna', 'donna_client_status', 'fz_donna_ca.agents/' || a.id,
+            jsonb_build_object('client', a.client_label, 'from', a.status, 'to', p_status, 'numbers', jsonb_array_length(case when p_status = 'active' then a.detached else v_det end)));
+  return jsonb_build_object('agent', a.id, 'client_label', a.client_label, 'from', a.status, 'to', p_status, 'restore', case when p_status = 'active' then a.detached else '[]'::jsonb end);
+end $$;
+revoke all on function public.donna_set_client_status(uuid, text, text, jsonb) from public, anon, authenticated;
+
+create or replace function public.donna_client_agents() returns jsonb
+language plpgsql stable security definer set search_path to 'pg_catalog' as $$
+begin
+  perform fz_donna.guard();
+  return coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'intake', a.intake_id, 'client_label', a.client_label, 'lead', a.lead_id, 'retell_agent_id', a.retell_agent_id,
+                                                       'created_at', a.created_at, 'reception_config', i.reception_config,
+                                                       'last_report', (select max(r.period) from fz_donna_ca.reports r where r.agent_id = a.id),
+                                                       'status', a.status, 'status_at', a.status_at, 'status_note', a.status_note, 'detached', a.detached) order by a.created_at)
+                     from fz_donna_ca.agents a join fz_donna.intakes i on i.id = a.intake_id), '[]'::jsonb);
+end $$;
+revoke all on function public.donna_client_agents() from public, anon, authenticated;
+
+create or replace function public.donna_record_client_report(p_agent uuid, p_period text, p_draft uuid, p_stats jsonb) returns jsonb
+language plpgsql security definer set search_path to 'pg_catalog' as $$
+declare v_id uuid; v_status text;
+begin
+  perform fz_donna.guard();
+  perform fz_donna.require_active();
+  select status into v_status from fz_donna_ca.agents where id = p_agent;
+  if v_status is null then raise exception 'refused: unknown client agent' using errcode = '42501'; end if;
+  if v_status <> 'active' then raise exception 'refused: the client agent is %', v_status using errcode = '42501'; end if;
+  if p_draft is not null and not exists (select 1 from fz_donna.drafts where id = p_draft) then raise exception 'refused: unknown draft' using errcode = '42501'; end if;
+  insert into fz_donna_ca.reports (agent_id, period, draft_id, stats) values (p_agent, p_period, p_draft, coalesce(p_stats, '{}'::jsonb))
+    on conflict (agent_id, period) do nothing returning id into v_id;
+  return jsonb_build_object('report', v_id, 'duplicate', v_id is null);
+end $$;
+revoke all on function public.donna_record_client_report(uuid, text, uuid, jsonb) from public, anon, authenticated;
+
+-- ===== 20261216_donna_booking_misses_v1.sql =====
+-- FENDEZY GROUP: "Donna Booking Misses v1": an audit that was CANCELLED on the website calendar, or that the lead MISSED (the owner ticks the attendee
+-- no-show in Cal.com), gets ONE short "pick a new time" email for the owner's tap, instead of sitting as "booked" forever.
+-- ADDITIVE, after Donna Client Lifecycle v1 (20261215). Design: docs/architecture/DONNA_BOOKING_MISSES_V1.md.
+--   * fz_donna_rl.booking_misses: one row per calendar booking that was cancelled or missed (unique per booking; the first seen wins).
+--   * donna_record_booking_miss: the sync reports a cancelled or missed Cal.com booking by its ref ('cal-<uid>'). Only a booking Donna already ingested is
+--     recorded. A lead still 'booked' (and not booked again since) moves to 'replied': it is no longer an audit waiting for a proposal, so /donna stuck stops
+--     asking for one, and the send rule (hq_mail._mark_sent) never starts the cold follow-up chain for it.
+--   * donna_booking_misses_due: misses from the last 14 days still without a draft, for contactable leads not booked again. Lead refs only, no contact data.
+--   * donna_mark_miss_drafted: the draft written for a miss, once (so it is never drafted twice).
+-- Consent is unchanged: the email is drafted through donna_save_draft (consent, suppression and CASL floor) and staged through the owner-tap outbox.
+-- Nothing here sends, pays or deploys. Service path only. Ordered BEFORE the lockdown. Safe to re-run. Rollback: ops/rollback_donna_booking_misses.sql.
+
+set lock_timeout = '5s';
+
+create table if not exists fz_donna_rl.booking_misses (
+  id uuid primary key default gen_random_uuid(),
+  inbound_id uuid not null unique references fz_donna_rl.inbound (id),
+  lead_id uuid not null references public.leads (id),
+  kind text not null check (kind in ('cancelled', 'no_show')),
+  draft_id uuid references fz_donna.drafts (id),
+  created_at timestamptz not null default now()
+);
+revoke all on fz_donna_rl.booking_misses from public;
+
+create or replace function public.donna_record_booking_miss(p_ref text, p_kind text) returns jsonb
+language plpgsql security definer set search_path to 'pg_catalog' as $$
+declare i fz_donna_rl.inbound; v_id uuid; v_moved boolean := false;
+begin
+  perform fz_donna.guard();
+  if p_kind not in ('cancelled', 'no_show') then raise exception 'refused: unknown miss kind %', left(coalesce(p_kind, ''), 20) using errcode = '42501'; end if;
+  select * into i from fz_donna_rl.inbound where source = 'booking' and ref = left(coalesce(p_ref, ''), 100);
+  if i.id is null or i.lead_id is null then return jsonb_build_object('matched', false); end if;
+  insert into fz_donna_rl.booking_misses (inbound_id, lead_id, kind) values (i.id, i.lead_id, p_kind) on conflict (inbound_id) do nothing returning id into v_id;
+  if v_id is null then return jsonb_build_object('matched', true, 'duplicate', true); end if;
+  update public.leads l set status = 'replied'
+   where l.id = i.lead_id and l.status = 'booked'
+     and not exists (select 1 from fz_donna_rl.inbound b where b.lead_id = l.id and b.booked and b.id <> i.id and b.received_at > i.received_at)
+  returning true into v_moved;
+  insert into public.audit_log (actor, action, target, detail)
+    values ('donna:inbound', 'donna_booking_miss', 'leads/' || i.lead_id, jsonb_build_object('kind', p_kind, 'inbound', i.id, 'moved_to_replied', coalesce(v_moved, false)));
+  return jsonb_build_object('matched', true, 'duplicate', false, 'miss', v_id, 'lead', i.lead_id, 'moved_to_replied', coalesce(v_moved, false));
+end $$;
+revoke all on function public.donna_record_booking_miss(text, text) from public, anon, authenticated;
+
+create or replace function public.donna_booking_misses_due(p_limit integer default 10) returns jsonb
+language plpgsql stable security definer set search_path to 'pg_catalog' as $$
+declare n integer := least(greatest(coalesce(p_limit, 10), 1), 25);
+begin
+  perform fz_donna.guard();
+  return coalesce((select jsonb_agg(jsonb_build_object('miss', x.id, 'lead', x.lead_id, 'kind', x.kind, 'appointment', x.appointment) order by x.created_at) from (
+    select m.id, m.lead_id, m.kind, i.appointment, m.created_at
+      from fz_donna_rl.booking_misses m
+      join fz_donna_rl.inbound i on i.id = m.inbound_id
+      join public.leads l on l.id = m.lead_id
+     where m.draft_id is null and m.created_at > now() - interval '14 days'
+       and not l.do_not_contact and l.email is not null and l.status in ('replied', 'booked')
+       and nullif(btrim(coalesce(l.consent_basis, '')), '') is not null
+       and not exists (select 1 from fz_donna_rl.inbound b where b.lead_id = l.id and b.booked and b.id <> i.id and b.received_at > i.received_at)
+       and not exists (select 1 from fz_donna.drafts d where d.lead_id = l.id and d.status = 'draft')
+     order by m.created_at limit n) x), '[]'::jsonb);
+end $$;
+revoke all on function public.donna_booking_misses_due(integer) from public, anon, authenticated;
+
+create or replace function public.donna_mark_miss_drafted(p_miss uuid, p_draft uuid) returns jsonb
+language plpgsql security definer set search_path to 'pg_catalog' as $$
+declare m fz_donna_rl.booking_misses;
+begin
+  perform fz_donna.guard();
+  select * into m from fz_donna_rl.booking_misses where id = p_miss for update;
+  if m.id is null then raise exception 'refused: unknown miss' using errcode = '42501'; end if;
+  if m.draft_id is not null then return jsonb_build_object('duplicate', true); end if;
+  if not exists (select 1 from fz_donna.drafts d where d.id = p_draft and d.lead_id = m.lead_id) then
+    raise exception 'refused: the draft is not for this lead' using errcode = '42501';
+  end if;
+  update fz_donna_rl.booking_misses set draft_id = p_draft where id = m.id;
+  return jsonb_build_object('duplicate', false);
+end $$;
+revoke all on function public.donna_mark_miss_drafted(uuid, uuid) from public, anon, authenticated;
+
+-- ===== 20261217_donna_proposal_followups_v1.sql =====
+-- FENDEZY GROUP: "Donna Proposal Follow-ups v1": a proposal that was SENT and got no answer gets at most two short follow-ups (3 days after it, then 4 days
+-- after the first one was sent), each staged for the owner's tap. After that the deal shows in /donna stuck as "proposal sent, no answer" with the owner's
+-- next step (call them, or close it). Before this, a sent proposal was never followed up: hq_mail._mark_sent leaves a booked or replied lead alone, so the
+-- cold follow-up chain never ran for it, and /donna stuck dropped it as soon as the proposal was staged.
+-- ADDITIVE, after Donna Booking Misses v1 (20261216). Design: docs/architecture/DONNA_PROPOSAL_FOLLOWUPS_V1.md.
+--   * donna_proposal_followups_due: leads whose latest SENT proposal has had no email reply, no new inquiry and no win/loss since, with the step (1 or 2)
+--     that is due. A follow-up the owner rejected is never replaced. Lead refs only, no contact data.
+--   * donna_proposals_unanswered: the deals where both follow-ups went out 4+ days ago with no reply (for /donna stuck and the 6 pm digest).
+-- Read-only (two stable functions). The drafts go through donna_save_draft (consent, suppression, CASL floor) and the owner-tap outbox like every Donna email.
+-- Nothing here sends, pays or deploys. Service path only. Ordered BEFORE the lockdown. Safe to re-run. Rollback: ops/rollback_donna_proposal_followups.sql.
+
+set lock_timeout = '5s';
+
+create or replace function fz_donna.proposal_state() returns table (lead_id uuid, proposal_sent_at timestamptz, n_followups bigint, last_followup_sent timestamptz,
+                                                                    followup_waiting boolean, answered boolean)
+language sql stable set search_path to 'pg_catalog' as $$
+  with p as (
+    select distinct on (s.lead_id) s.lead_id, o.sent_at
+      from fz_donna_rl.staged s join public.outbox o on o.id = s.outbox_id
+     where s.purpose = 'proposal' and o.status = 'sent' and o.sent_at is not null
+     order by s.lead_id, o.sent_at desc)
+  select p.lead_id, p.sent_at, count(o.id), max(o.sent_at), coalesce(bool_or(o.status in ('draft', 'qa_passed', 'approved')), false),
+         exists (select 1 from fz_donna_rp.seen r where r.lead_id = p.lead_id and r.kind = 'reply' and r.received_at > p.sent_at)
+         or exists (select 1 from fz_donna_rl.inbound i where i.lead_id = p.lead_id and i.received_at > p.sent_at)
+    from p
+    left join fz_donna_rl.staged s on s.lead_id = p.lead_id and s.purpose = 'proposal_followup' and s.staged_at > p.sent_at
+    left join public.outbox o on o.id = s.outbox_id
+   group by p.lead_id, p.sent_at
+$$;
+revoke all on function fz_donna.proposal_state() from public, anon, authenticated;
+
+create or replace function public.donna_proposal_followups_due(p_limit integer default 10) returns jsonb
+language plpgsql stable security definer set search_path to 'pg_catalog' as $$
+declare n integer := least(greatest(coalesce(p_limit, 10), 1), 25);
+begin
+  perform fz_donna.guard();
+  return coalesce((select jsonb_agg(jsonb_build_object('lead', x.lead_id, 'step', x.step) order by x.proposal_sent_at) from (
+    select ps.lead_id, ps.n_followups + 1 step, ps.proposal_sent_at
+      from fz_donna.proposal_state() ps
+      join public.leads l on l.id = ps.lead_id
+     where l.venture_id = fz_donna.donna_venture() and not l.do_not_contact and l.email is not null
+       and l.status not in ('won', 'lost', 'do_not_contact')
+       and nullif(btrim(coalesce(l.consent_basis, '')), '') is not null
+       and not ps.answered and not ps.followup_waiting
+       and not exists (select 1 from fz_donna.drafts d where d.lead_id = l.id and d.status = 'draft')
+       and ((ps.n_followups = 0 and ps.proposal_sent_at < now() - interval '3 days')
+            or (ps.n_followups = 1 and ps.last_followup_sent is not null and ps.last_followup_sent < now() - interval '4 days'))
+     order by ps.proposal_sent_at limit n) x), '[]'::jsonb);
+end $$;
+revoke all on function public.donna_proposal_followups_due(integer) from public, anon, authenticated;
+
+create or replace function public.donna_proposals_unanswered(p_limit integer default 10) returns jsonb
+language plpgsql stable security definer set search_path to 'pg_catalog' as $$
+declare n integer := least(greatest(coalesce(p_limit, 10), 1), 50);
+begin
+  perform fz_donna.guard();
+  return coalesce((select jsonb_agg(jsonb_build_object('kind', 'proposal_no_answer', 'short_id', x.short_id, 'name', x.name, 'since', x.last_followup_sent,
+                                                       'client_label', null) order by x.last_followup_sent) from (
+    select l.short_id, l.name, ps.last_followup_sent
+      from fz_donna.proposal_state() ps
+      join public.leads l on l.id = ps.lead_id
+     where l.venture_id = fz_donna.donna_venture() and not l.do_not_contact and l.status not in ('won', 'lost', 'do_not_contact')
+       and not ps.answered and ps.n_followups >= 2 and ps.last_followup_sent < now() - interval '4 days'
+     order by ps.last_followup_sent limit n) x), '[]'::jsonb);
+end $$;
+revoke all on function public.donna_proposals_unanswered(integer) from public, anon, authenticated;
+
+-- ===== 20261218_donna_unsubscribe_hardening_v1.sql =====
+-- FENDEZY GROUP: "Donna Unsubscribe Hardening v1" (production-readiness audit, Nov 28 2026). ADDITIVE, after Donna Proposal Follow-ups v1 (20261217).
+--   * donna_record_email_reply: the SAME function as Donna Replies v1 (20261212), with one change: an unsubscribe reply from an address that matches NO
+--     Donna lead (a forwarded message, an alias, a reply to another venture's email through the shared receiving address) suppresses that address in
+--     public.contact_suppressions (append-only; hq_mail and outreach_send_allowed check it before every send, across ventures) and is recorded as an
+--     'unsubscribe', with an audit row. Before, it was only recorded as 'unmatched' and nothing was suppressed. A non-unsubscribe from an unknown address
+--     is unchanged ('unmatched', nothing else).
+-- The bot (hq_donna_replies.check) tells the owner about each such unsubscribe. Nothing here sends, pays or deploys. Service path only.
+-- Ordered BEFORE the lockdown. Safe to re-run. Rollback: ops/rollback_donna_unsubscribe_hardening.sql (suppressions are never removed).
+
+set lock_timeout = '5s';
+
+create or replace function public.donna_record_email_reply(p_message_id text, p_from text, p_received_at timestamptz, p_unsubscribe boolean) returns jsonb
+language plpgsql security definer set search_path to 'pg_catalog' as $$
+declare v_addr text := nullif(lower(btrim(coalesce(p_from, ''))), ''); l public.leads; v_kind text; v_status text;
+begin
+  perform fz_donna.guard();
+  if p_message_id is null or p_message_id !~ '^[A-Za-z0-9_-]{6,120}$' then raise exception 'refused: bad message id'; end if;
+  if p_received_at is null or p_received_at > clock_timestamp() + interval '5 minutes' then raise exception 'refused: bad received_at'; end if;
+  if exists (select 1 from fz_donna_rp.seen where message_id = p_message_id) then
+    return jsonb_build_object('duplicate', true);
+  end if;
+  if v_addr is not null and v_addr ~ '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$' then
+    select * into l from public.leads where venture_id = fz_donna.donna_venture() and lower(email) = v_addr order by created_at limit 1;
+  end if;
+  if l.id is null then
+    -- Unsubscribe Hardening v1: an unsubscribe from an address that matches no lead (a forward, an alias, another venture's email) is STILL honoured:
+    -- the address is suppressed (contact_suppressions, append-only, per address across ventures) and the bot tells the owner.
+    if coalesce(p_unsubscribe, false) and v_addr is not null and v_addr ~ '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$' and public.normalize_addr(v_addr) is not null then
+      insert into public.contact_suppressions (address, reason, recorded_by)
+        values (public.normalize_addr(v_addr), 'unsubscribe reply by email (no matching lead)', 'donna:replies') on conflict do nothing;
+      insert into fz_donna_rp.seen (message_id, kind, received_at) values (p_message_id, 'unsubscribe', p_received_at);
+      insert into public.audit_log (actor, action, target, detail) values ('donna:replies', 'donna_email_unsubscribe_unmatched', 'contact_suppressions',
+                                                                           jsonb_build_object('message', p_message_id));
+      return jsonb_build_object('duplicate', false, 'matched', false, 'suppressed', true, 'address', public.normalize_addr(v_addr));
+    end if;
+    insert into fz_donna_rp.seen (message_id, kind, received_at) values (p_message_id, 'unmatched', p_received_at);
+    return jsonb_build_object('duplicate', false, 'matched', false);
+  end if;
+  if coalesce(p_unsubscribe, false) then
+    v_kind := 'unsubscribe';
+    perform public.mark_do_not_contact(l.id, 'unsubscribe reply by email', 'donna:replies');
+    v_status := 'do_not_contact';
+  else
+    v_kind := 'reply';
+    v_status := case when l.status in ('drafted', 'approved_to_send', 'contacted', 'sent') and not l.do_not_contact then 'replied' else l.status end;
+    if v_status is distinct from l.status then update public.leads set status = v_status where id = l.id; end if;
+  end if;
+  insert into fz_donna_rp.seen (message_id, lead_id, kind, received_at) values (p_message_id, l.id, v_kind, p_received_at);
+  insert into public.audit_log (actor, action, target, detail) values ('donna:replies', 'donna_email_reply', 'leads/' || l.id,
+                                                                       jsonb_build_object('kind', v_kind, 'status', v_status));
+  return jsonb_build_object('duplicate', false, 'matched', true, 'lead', l.id, 'short_id', l.short_id, 'name', l.name, 'kind', v_kind, 'status', v_status);
+end $$;
+revoke all on function public.donna_record_email_reply(text, text, timestamptz, boolean) from public, anon, authenticated;
+
 -- ===== 20261112_lockdown_v1.sql =====
 -- Security lockdown (found on first live apply): functions made with plain CREATE FUNCTION are executable by anon/authenticated by default.
 -- Several take a caller-supplied "p_by" string, so an anonymous caller could have passed 'owner'. Close everything except the

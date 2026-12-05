@@ -13,13 +13,15 @@ do $$
 declare v_suffix text := to_char(clock_timestamp(), 'YYYYMMDDHH24MISSUS'); t text; r text; v_counts jsonb := '{}'::jsonb; n bigint; f text;
 begin
   if to_regnamespace('fz_donna_rl') is null then
-    foreach f in array array['donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text)', 'donna_inbound_recent(integer)',
-                             'donna_lead_context(uuid)', 'donna_stage_outbox(uuid, text)', 'donna_followups_due(integer)', 'donna_save_brief(uuid, uuid, text)', 'donna_revenue_queue(integer)'] loop
+    foreach f in array array['donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text)',
+                           'donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text, timestamptz)', 'donna_inbound_recent(integer)',
+                             'donna_lead_context(uuid)', 'donna_stage_outbox(uuid, text)', 'donna_followups_due(integer)', 'donna_save_brief(uuid, uuid, text)', 'donna_revenue_queue(integer)',
+                           'donna_record_booking_miss(text, text)', 'donna_booking_misses_due(integer)', 'donna_mark_miss_drafted(uuid, uuid)'] loop
       if to_regprocedure('public.' || f) is not null then execute 'drop function public.' || f; end if;
     end loop;
     return;
   end if;
-  foreach t in array array['briefs', 'staged', 'inbound'] loop
+  foreach t in array array['booking_misses', 'briefs', 'staged', 'inbound'] loop
     if to_regclass('fz_donna_rl.' || t) is not null then execute format('select count(*) from fz_donna_rl.%I', t) into n; v_counts := v_counts || jsonb_build_object(t, n); end if;
   end loop;
   insert into public.audit_log (actor, action, target, detail) values ('rollback', 'donna_revenue_loop_export', 'fz_donna_rl', v_counts);
@@ -28,7 +30,7 @@ begin
   foreach r in array array['anon', 'authenticated', 'service_role'] loop
     if exists (select 1 from pg_roles where rolname = r) then execute format('revoke all on schema fz_archive from %I', r); end if;
   end loop;
-  foreach t in array array['briefs', 'staged', 'inbound'] loop
+  foreach t in array array['booking_misses', 'briefs', 'staged', 'inbound'] loop
     continue when to_regclass('fz_donna_rl.' || t) is null;
     if to_regclass('fz_archive.donna_rl_' || t) is not null then
       execute format('create schema if not exists %I', 'fz_archive_' || v_suffix);
@@ -38,8 +40,10 @@ begin
     execute format('alter table fz_donna_rl.%I rename to %I', t, 'donna_rl_' || t);
     execute format('alter table fz_donna_rl.%I set schema fz_archive', 'donna_rl_' || t);
   end loop;
-  foreach f in array array['donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text)', 'donna_inbound_recent(integer)',
-                           'donna_lead_context(uuid)', 'donna_stage_outbox(uuid, text)', 'donna_followups_due(integer)', 'donna_save_brief(uuid, uuid, text)', 'donna_revenue_queue(integer)'] loop
+  foreach f in array array['donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text)',
+                           'donna_ingest_inbound(text, text, timestamptz, text, text, text, text, boolean, text, boolean, text, text, text, timestamptz)', 'donna_inbound_recent(integer)',
+                           'donna_lead_context(uuid)', 'donna_stage_outbox(uuid, text)', 'donna_followups_due(integer)', 'donna_save_brief(uuid, uuid, text)', 'donna_revenue_queue(integer)',
+                           'donna_record_booking_miss(text, text)', 'donna_booking_misses_due(integer)', 'donna_mark_miss_drafted(uuid, uuid)'] loop
     if to_regprocedure('public.' || f) is not null then execute 'drop function public.' || f; end if;
   end loop;
   drop schema fz_donna_rl;

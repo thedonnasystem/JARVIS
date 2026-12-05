@@ -21,6 +21,10 @@ class Replies(unittest.TestCase):
         self.assertTrue(P.is_unsubscribe("Re: x", P.own_text(BODIES["rid-222222"])))
         self.assertTrue(P.is_unsubscribe("Unsubscribe", ""))
         self.assertFalse(P.is_unsubscribe("Re: unsubscribe link broken?", "Thanks, interested"))
+        for yes in ("STOP", "stop.", "Remove", "unsub", "No more emails please", "please remove us from your list", "Not interested, please stop"):
+            self.assertTrue(P.is_unsubscribe("Re: Your audit", yes), yes)
+        for no in ("Can we stop by Thursday?", "Please remove the old number from my profile", "Thanks, interested"):
+            self.assertFalse(P.is_unsubscribe("Re: Your audit", no), no)
 
     def test_check(self):
         fetched, posted = [], []
@@ -30,7 +34,7 @@ class Replies(unittest.TestCase):
             sender = args["p_from"]
             if sender == "pat@pineplumbing.example":
                 self.assertFalse(args["p_unsubscribe"])
-                return {"matched": True, "kind": "reply", "name": "Pine Plumbing", "short_id": 7}
+                return {"matched": True, "kind": "reply", "name": "Pine Plumbing", "short_id": 7, "status": "won"}
             if sender == "hi@elm.example":
                 self.assertTrue(args["p_unsubscribe"])
                 return {"matched": True, "kind": "unsubscribe", "name": "Elm Auto", "short_id": 9}
@@ -39,7 +43,21 @@ class Replies(unittest.TestCase):
         self.assertEqual((r["new"], r["replies"], r["unsubscribes"], r["unmatched"]), (3, 1, 1, 1))
         self.assertNotIn("rid-old000", fetched, "an already-seen message body is never fetched again")
         self.assertIn("Pine Plumbing (#7) replied: “Yes, Thursday works.”", posted[0])
+        self.assertIn("/donna intake 7 |", posted[0], "a won client's reply points to the intake")
+        self.assertIn("/donna intro 7", posted[0], "and to the intro they can pass along")
         self.assertIn("Elm Auto (#9) asked to unsubscribe", posted[1])
+
+    def test_unsubscribe_from_an_unknown_address_is_suppressed_and_the_owner_told(self):
+        posted = []
+        def rpc(name, args):
+            if name == "donna_unseen_messages":
+                return args["p_ids"]
+            return {"matched": False, "suppressed": True, "address": "fwd.owner@other.example"} if args["p_unsubscribe"] else {"matched": False}
+        lst = [{"id": "rid-333333", "from": "Fwd <fwd.owner@other.example>", "subject": "Re: Your audit", "created_at": "2026-11-28T10:00:00Z"}]
+        r = P.check(rpc=rpc, post=posted.append, list_fn=lambda n: lst, text_fn=lambda i: "STOP")
+        self.assertEqual((r["unmatched"], r["unsubscribes"]), (1, 1))
+        self.assertIn("fwd.owner@other.example", posted[0])
+        self.assertIn("suppressed", posted[0])
 
     def test_off_without_key(self):
         import os

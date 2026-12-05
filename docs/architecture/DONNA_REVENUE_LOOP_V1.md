@@ -96,6 +96,14 @@ What the end-to-end run found, fixed here:
 | `/donna brief <lead #>` | The audit brief |
 | `/donna proposal 12 growth 797 \| misses 6 calls a week; quotes never chased` | A proposal for approval |
 | `/donna onboard 12 front-desk` | After `/deal won`: the welcome email with the six setup questions (they map to the receptionist intake) |
+| `/donna won 12 front-desk 497 [received\|expected]` | Records the deal and the first month (owner deal path), drafts the welcome email; points to the monthly `/invoices link …/mo` when the month is expected |
+| `/donna intake 12 \| hours: mon-fri 9-5; services: ...; faq: q = a; urgent: ...` | The client's emailed answers become the onboarding intake (plain-code parser) |
+| `/donna lost 12 \| reason` | Close a deal that won't happen: the lead becomes lost, so no more follow-ups, rebooks or nudges (Proposal Follow-ups v1). A sent proposal with no answer gets 2 follow-ups first |
+| `/donna intro 12` | A won client replied yes to the referral ask: a short intro (the owner's hook quoted verbatim, the audit, the real deadline, the booking link) emailed to the CLIENT for them to forward or text. For the owner's tap; Donna never contacts the referred business |
+| `/donna clients` | Every client: active, paused or cancelled, its agent, last report, churn in the last 30 days (Client Lifecycle v1) |
+| `/donna client Pine Plumbing pause\|resume\|cancel [code] [\| reason]` | Preview + daily confirm code, then takes Donna off (or back on) the client's Retell number(s); cancel is final and lists the owner's Stripe step |
+| `/donna stuck` | Deals waiting on the owner's next step, each with its command (also in the 6 pm digest) |
+| `/invoices link donna 497/mo Front Desk, Pine Plumbing` | A payment link the owner shares himself (never sent by Jarvis; needs FZ_STRIPE_INVOICING=1). `/mo` makes it monthly: the client's checkout starts a Stripe subscription that bills itself each month until the client or the owner cancels in Stripe. Without `/mo`: one-time |
 
 ## Files
 

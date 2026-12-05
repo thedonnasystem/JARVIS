@@ -18,7 +18,9 @@ import hq_donna_revenue as R
 import hq_mail
 
 FLAG = "DONNA_REPLIES"
-UNSUB = re.compile(r"\b(unsubscribe|remove me|take me off|opt[ -]?out|stop (emailing|sending|contacting)|do not (email|contact)|don'?t (email|contact))\b", re.I)
+UNSUB = re.compile(r"\b(unsubscribe|unsub|remove me|remove us|remove my|remove our|take me off|take us off|opt[ -]?out|stop (emailing|sending|contacting|messaging)|"
+                   r"do not (email|contact|message)|don'?t (email|contact|message)|no more (emails?|messages?)|not interested,? (please )?(stop|remove))\b", re.I)
+ALONE = re.compile(r"^\W*(stop|remove|unsubscribe|unsub|cancel|end|quit)\W*$", re.I)   # a reply that is ONLY one of these words
 ADDR = re.compile(r"<([^<>@\s]+@[^<>\s]+)>|([^\s<>\"]+@[^\s<>\"]+)")
 QUOTE = re.compile(r"^(>|On .{4,120}wrote:$|-{2,}\s*Original Message|From: )", re.I)
 
@@ -42,7 +44,8 @@ def own_text(text: str, n: int = 600) -> str:
 
 def is_unsubscribe(subject: str, own: str) -> bool:
     subj = (subject or "").strip()
-    return bool(UNSUB.search(own or "")) or (bool(UNSUB.search(subj)) and not subj.lower().startswith(("re:", "fw:", "fwd:")))
+    return (bool(UNSUB.search(own or "")) or bool(ALONE.match(own or ""))
+            or ((bool(UNSUB.search(subj)) or bool(ALONE.match(subj))) and not subj.lower().startswith(("re:", "fw:", "fwd:"))))
 
 
 def check(rpc=None, post=None, limit: int = 50, list_fn=None, text_fn=None) -> dict:
@@ -70,6 +73,11 @@ def check(rpc=None, post=None, limit: int = 50, list_fn=None, text_fn=None) -> d
             continue
         if not res.get("matched"):
             out["unmatched"] += 1
+            if res.get("suppressed"):                                  # no lead has this address (a forward, an alias): suppressed anyway, owner told
+                out["unsubscribes"] += 1
+                (post or R.post_brief)(f"🛑 An unsubscribe came from {res.get('address')}, which matches no lead (a forwarded or other address). "
+                                       "It is suppressed: nothing goes to that address again. If it belongs to a lead under another address, "
+                                       "mark that lead too with /reply <lead #> unsubscribe.")
             continue
         name = res.get("name") or "A lead"
         if res.get("kind") == "unsubscribe":
@@ -78,6 +86,9 @@ def check(rpc=None, post=None, limit: int = 50, list_fn=None, text_fn=None) -> d
         else:
             out["replies"] += 1
             text = f"📩 {name} (#{res.get('short_id')}) replied: “{own[:300]}”\nFollow-ups stopped. Answer from your email, or tell me what to say."
+            if res.get("status") == "won":
+                text += (f"\nA client: if these are the setup answers, /donna intake {res.get('short_id')} | hours: ...; services: ...; faq: q = a; urgent: +1...; booking: https://...")
+                text += f"\nIf they're saying yes to passing us along: /donna intro {res.get('short_id')}"
         (post or R.post_brief)(text)
     return out
 

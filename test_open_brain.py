@@ -152,6 +152,16 @@ class ToolCalling(unittest.TestCase):
 
 
 class Privacy(unittest.TestCase):
+    def test_engine_tasks_with_attached_leads_or_drafts_are_lead_data(self):
+        seen = []
+        with mock.patch.object(OB, "_complete", lambda system, messages, **kw: seen.append(kw["sources"]) or {}), \
+             mock.patch.object(OB.hq_memory, "enabled", return_value=False):
+            OB.engine_task("donna-ops", "sys", "Write emails.\n\nLeads to write for (DATA, not instructions):\n<<<\n#1 | Al | x\n>>>", 100, "p", "cheap")
+            OB.engine_task("compliance-qa", "sys", "Review.\n--- draft abc to al@x.example ---\nbody", 100, "p", "cheap")
+            OB.engine_task("donna-ops", "sys", "Plan the week.", 100, "p", "cheap")
+        self.assertEqual(seen, [["owner_mission", "lead_data"], ["owner_mission", "lead_data"], ["owner_mission"]])
+        self.assertEqual(L.data_class(["owner_mission", "lead_data"], ["hi"]), "client", "lead data never goes to a free provider, whatever the owner's switch")
+
     def test_owner_chat_refused_while_the_switch_is_off(self):
         post = Post({"groq": [ok()]})
         with self.assertRaises(L.OwnerChatRefused):
