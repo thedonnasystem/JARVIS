@@ -25,7 +25,7 @@ from hq_policy import Decision  # noqa: E402
 ROOT = pathlib.Path(__file__).parent
 GOOD = "Hi\n\nSent by Moe, The Donna System, 1 Main St, Ottawa ON.\nTo stop receiving emails from us, reply \"unsubscribe\"."
 PROF = {"sender_name": "Moe", "brand": "The Donna System", "mailing_address": "1 Main St, Ottawa ON"}
-ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>"}
+ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>", "DONNA_REPLIES": "1", "MAIL_REPLY_TO": "donna@inbound.example"}
 
 
 class Normalize(unittest.TestCase):
@@ -193,7 +193,9 @@ class RouteInventory(unittest.TestCase):
                          {"bot.py": 5, "hq.py": 1, "hq_backup.py": 1, "hq_dev.py": 1, "hq_mail.py": 1, "hq_systems.py": 1,
                           "hq_voice.py": 1, "hq_wholesale.py": 1,
                           # Jarvis core v2 (dormant): model providers (chat + /models health), the owner's channels (WhatsApp / emergency call), GitHub for self-edit
-                          "hq_channels.py": 1, "hq_selfedit.py": 1})
+                          "hq_channels.py": 1, "hq_selfedit.py": 1,
+                      # Donna Revenue Loop v1: READ-only pulls of the website form (api.netlify.com) and Donna's calls (api.retellai.com); host allowlist in hq_donna_revenue.HOSTS
+                      "hq_donna_revenue.py": 1})
         # hq_llm: the provider transport and the /models probe go through ONE no-redirect opener (a 3xx never carries the key to another origin)
         self.assertEqual(self.count(r"\bOPENER\.open\("), {"hq_llm.py": 2})
         # Jarvis hands v1 (dormant): every official platform API call goes through ONE no-redirect opener (tokens never follow a redirect)

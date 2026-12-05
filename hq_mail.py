@@ -29,10 +29,19 @@ def _get(path: str):
 def live() -> bool:
     rows = _get("system_state?id=eq.1&select=mode,kill_switch&limit=1")
     s = rows[0] if rows else {}
-    return s.get("mode") == "live" and not s.get("kill_switch")
+    # FIX (Nov 26 2026): system_state.mode can never be 'live' (its check allows dry_run / approve_first / auto_in_caps / exceptions_only), so this was never
+    # true and no approved email could be sent. Any mode but dry_run, kill switch off; the send policy (hq_policy here, outbox_send_policy in the database)
+    # still decides each email (approve_first asks for an approval row, auto_in_caps sends within the daily cap).
+    return s.get("mode") in ("approve_first", "auto_in_caps", "exceptions_only", "live") and not s.get("kill_switch")
 
 
 DONNA = "donna"
+
+
+def replies_ready() -> bool:
+    """Donna's emails promise "reply unsubscribe and we will not contact you again": that is only true while the reply poller reads the receiving address
+    (hq_donna_replies: DONNA_REPLIES=1, MAIL_REPLY_TO). Without both, no Donna email is sent (CASL: an unsubscribe must be honoured)."""
+    return os.environ.get("DONNA_REPLIES") == "1" and bool((os.environ.get("MAIL_REPLY_TO") or "").strip())
 PLACEHOLDER = "[ADD YOUR BUSINESS MAILING ADDRESS - required by CASL]"
 
 
@@ -189,16 +198,24 @@ def send_prepared(from_addr: str, from_name: str, to: str, subject: str, text: s
                       "headers": {"List-Unsubscribe": f"<{unsubscribe}>"}}, idempotency_key=idempotency_key)
 
 
+def _open(req, timeout: int = 20):
+    """The ONE outbound call of this module (route inventory: test_audit_paths): sending, and reading received replies."""
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def _provider(payload: dict, idempotency_key: str | None = None) -> bool:
     headers = {"Authorization": "Bearer " + os.environ["RESEND_API_KEY"], "Content-Type": "application/json"}
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key[:256]   # a retry after a provider timeout can never send the same email twice
     req = urllib.request.Request(API, data=json.dumps(payload).encode(), method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with _open(req, timeout=20) as r:
             return 200 <= r.status < 300
     except (urllib.error.URLError, OSError, ValueError):
         return False
+
+
+PROSPECTING = ("new", "drafted", "approved_to_send", "sent", "contacted")   # stages where a sent email means "contacted, follow up in 3 days"
 
 
 def _mark_sent(row: dict) -> None:
@@ -210,9 +227,14 @@ def _mark_sent(row: dict) -> None:
         body.pop("sent_by")
         hq._request("PATCH", f"/rest/v1/outbox?id=eq.{_q(row['id'])}&status=eq.approved", body, prefer="return=minimal")
     if row.get("lead_id"):
+        # Only a lead still being prospected becomes 'contacted' with a follow-up in 3 days. A lead further along (booked an audit, replied, got a proposal,
+        # won, a client getting its monthly report, lost) keeps its stage and gets no "book your free audit" follow-ups: only last_contact_at moves.
         due = (datetime.now(timezone.utc) + timedelta(days=3)).date().isoformat()
-        hq._request("PATCH", f"/rest/v1/leads?id=eq.{_q(row['lead_id'])}",
+        lead = _q(row["lead_id"])
+        hq._request("PATCH", f"/rest/v1/leads?id=eq.{lead}&status=in.({','.join(PROSPECTING)})",
                     {"status": "contacted", "last_contact_at": now, "next_followup_at": due}, prefer="return=minimal")
+        hq._request("PATCH", f"/rest/v1/leads?id=eq.{lead}&status=not.in.({','.join(PROSPECTING)})",
+                    {"last_contact_at": now}, prefer="return=minimal")
 
 
 def _claim(row: dict) -> bool:
@@ -270,6 +292,8 @@ def deliver_approved(limit: int = 5) -> dict:
             if suppressed(row.get("to_ref")):  # opt-out is per ADDRESS, across ventures (CASL); fails closed on any error
                 out["skipped"] += 1; continue
             slug = venture_slug(row.get("venture_id"))
+            if slug == DONNA and not replies_ready():           # no unsubscribe could be read: hold every Donna email (it stays approved, nothing is lost)
+                out["skipped"] += 1; out["held_no_replies"] = out.get("held_no_replies", 0) + 1; continue
             if profile_refusal(row, profile(slug), slug):
                 out["skipped"] += 1; continue
             d = hq_policy.authorize(row.get("agent") or "donna-ops", "send_email", ref=row["id"])
@@ -295,3 +319,28 @@ def deliver_approved(limit: int = 5) -> dict:
     except Exception as e:  # delivery must never break the engine tick
         out["reason"] = type(e).__name__
     return out
+
+
+# ------------------------------------------------------------------------------------------------------------------- received replies (READ-only)
+# Donna Replies v1 (hq_donna_replies): the replies that reached the receiving address (MAIL_REPLY_TO). Same key as sending; nothing is sent here.
+RECEIVING = API + "/receiving"
+
+
+def _get_json(url: str):
+    req = urllib.request.Request(url, method="GET", headers={"Authorization": "Bearer " + os.environ["RESEND_API_KEY"], "User-Agent": "FendezyMail/1.0"})
+    with _open(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8") or "null")
+
+
+def received(limit: int = 50) -> list:
+    """The latest received emails: [{id, from, subject, created_at, ...}]. Empty without RESEND_API_KEY."""
+    if not os.environ.get("RESEND_API_KEY"):
+        return []
+    return (_get_json(f"{RECEIVING}?limit={max(1, min(int(limit), 100))}") or {}).get("data") or []
+
+
+def received_text(message_id: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,120}", str(message_id or "")):
+        raise ValueError("bad message id")
+    return str((_get_json(f"{RECEIVING}/{message_id}") or {}).get("text") or "")
+
