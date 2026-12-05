@@ -6,7 +6,7 @@ from hq_policy import Decision
 GOOD = "Hi\n\nSent by Moe, The Donna System, 1 Main St, Ottawa ON.\nTo stop receiving emails from us, reply \"unsubscribe\"."
 ROW = {"id": "a1", "to_ref": "x@example.com", "body": GOOD, "lead_id": "L1", "agent": "donna-ops", "venture_id": "v1"}
 PROF = {"sender_name": "Moe", "brand": "The Donna System", "mailing_address": "1 Main St, Ottawa ON"}
-ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>"}
+ENV = {"RESEND_API_KEY": "k", "MAIL_FROM": "Moe <m@example.com>", "DONNA_REPLIES": "1", "MAIL_REPLY_TO": "donna@inbound.example"}
 
 
 class T(unittest.TestCase):
@@ -26,7 +26,7 @@ class T(unittest.TestCase):
         with mock.patch.dict(os.environ, ENV), mock.patch.object(M, "live", return_value=False), mock.patch.object(M, "_post") as p:
             self.assertEqual(M.deliver_approved()["reason"], "not live"); p.assert_not_called()
 
-    def _run(self, decision="allow", posted=True, refused=False, slug="donna", prof=PROF, venture_id="v1", suppressed=(), allowed=(True, True), attest={"ok": True}, channel="email"):
+    def _run(self, decision="allow", posted=True, refused=False, slug="donna", prof=PROF, venture_id="v1", suppressed=(), allowed=(True, True), attest={"ok": True}, channel="email", env=None):
         row = {**ROW, "body": "no footer"} if refused else {**ROW, "venture_id": venture_id}
         row["channel"] = channel
         def get(path):
@@ -39,7 +39,7 @@ class T(unittest.TestCase):
             if path.endswith("/rpc/is_suppressed"): return bool(suppressed)
             if path.endswith("/rpc/outreach_send_allowed"): return {"allowed": answers.pop(0) if answers else False}
             raise AssertionError(path)
-        with mock.patch.dict(os.environ, ENV), mock.patch.object(M, "live", return_value=True), \
+        with mock.patch.dict(os.environ, ENV if env is None else env, clear=env is not None), mock.patch.object(M, "live", return_value=True), \
              mock.patch.object(M, "_get", side_effect=get), mock.patch.object(M.hq, "_request", side_effect=rpc), \
              mock.patch("hq_policy.authorize", return_value=Decision("send_email", decision, "r")), \
              mock.patch.object(M.hq_gatemark, "attest", return_value=attest), \
@@ -69,6 +69,14 @@ class T(unittest.TestCase):
     def test_sends_and_marks(self):
         out, post, mark = self._run()
         self.assertEqual(out["sent"], 1); post.assert_called_once(); mark.assert_called_once()
+
+    def test_donna_email_is_held_until_unsubscribes_can_be_read(self):
+        for missing in ("DONNA_REPLIES", "MAIL_REPLY_TO"):
+            out, post, mark = self._run(env={k: v for k, v in ENV.items() if k != missing})
+            self.assertEqual((out["sent"], out["skipped"], out.get("held_no_replies")), (0, 1, 1), missing); post.assert_not_called(); mark.assert_not_called()
+        out, post, mark = self._run(env={k: v for k, v in ENV.items() if k != "DONNA_REPLIES"}, slug="new-venture",
+                                    prof={"sender_name": "Moe", "brand": "B", "mailing_address": "1 Main St, Ottawa ON"})
+        self.assertEqual(out["sent"], 1, "another venture is not held by Donna's reply poller")
 
     def test_policy_deny_or_ask_skips(self):
         for d in ("deny", "ask_owner"):
@@ -213,9 +221,55 @@ class T(unittest.TestCase):
         out, provider, claims, seen = run([True, True], attest={"ok": False, "reason": "rollback_detected", "detail": "epoch 3 < 5"})
         self.assertEqual((provider, claims, out["sent"], out["reason"]), ([], [], 0, "gate: rollback_detected"))
 
+    def test_mark_sent_never_drags_a_lead_back_to_prospecting(self):
+        # a booked audit, a proposal, a won client's onboarding or monthly report: the email is sent, but the lead keeps its stage and gets no
+        # "book your free audit" follow-ups; only a lead still being prospected becomes 'contacted' with a follow-up in 3 days
+        calls = []
+        with mock.patch.object(M.hq, "_request", side_effect=lambda *a, **k: calls.append(a)):
+            M._mark_sent({"id": "o1", "lead_id": "L1"})
+        leads = [c for c in calls if c[1].startswith("/rest/v1/leads")]
+        self.assertEqual(len(leads), 2)
+        promote, touch = leads
+        self.assertIn("status=in.(new,drafted,approved_to_send,sent,contacted)", promote[1])
+        self.assertEqual(promote[2]["status"], "contacted")
+        self.assertIn("next_followup_at", promote[2])
+        self.assertIn("status=not.in.(new,drafted,approved_to_send,sent,contacted)", touch[1])
+        self.assertEqual(set(touch[2]), {"last_contact_at"}, "a booked / won / replied lead: only the contact time moves")
+        for stage in ("booked", "replied", "won", "lost", "do_not_contact"):
+            self.assertNotIn(stage, M.PROSPECTING)
+
     def test_never_raises(self):
         with mock.patch.dict(os.environ, ENV), mock.patch.object(M, "live", side_effect=RuntimeError("db down")):
             self.assertEqual(M.deliver_approved()["reason"], "RuntimeError")
+
+
+class LiveModes(unittest.TestCase):
+    def test_any_mode_but_dry_run_and_never_with_the_kill_switch(self):
+        cases = [({"mode": "dry_run", "kill_switch": False}, False), ({"mode": "approve_first", "kill_switch": False}, True),
+                 ({"mode": "auto_in_caps", "kill_switch": False}, True), ({"mode": "auto_in_caps", "kill_switch": True}, False), ({}, False)]
+        for row, want in cases:
+            with mock.patch.object(M, "_get", return_value=[row] if row else []):
+                self.assertEqual(M.live(), want, row)
+
+class Received(unittest.TestCase):
+    def test_read_only_and_validated(self):
+        import io, json as _j
+        class R:
+            def __init__(s, body): s.body = body
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def read(s): return _j.dumps(s.body).encode()
+        seen = []
+        def fake(req, timeout=20):
+            seen.append((req.get_method(), req.full_url))
+            return R({"data": [{"id": "rid-1234567"}]} if "?limit=" in req.full_url else {"text": "hello"})
+        with mock.patch.dict(os.environ, {"RESEND_API_KEY": "k"}), mock.patch.object(M, "_open", fake):
+            self.assertEqual(M.received(500), [{"id": "rid-1234567"}])
+            self.assertEqual(M.received_text("rid-1234567"), "hello")
+            with self.assertRaises(ValueError):
+                M.received_text("../emails")
+        self.assertTrue(all(method == "GET" for method, _ in seen))
+        self.assertIn("limit=100", seen[0][1], "capped at the provider's maximum")
 
 
 if __name__ == "__main__":
