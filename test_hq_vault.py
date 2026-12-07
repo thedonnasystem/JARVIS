@@ -130,3 +130,15 @@ class BotVaultTests(unittest.TestCase):
             self.assertIn("Resend key", out)
             raw = open(dbp, "rb").read()
             self.assertNotIn(b"TOPSECRET", raw)
+
+
+class KeyFileTests(unittest.TestCase):
+    def test_created_once_private_and_stable(self):
+        import os
+        import stat
+        import tempfile
+        p = os.path.join(tempfile.mkdtemp(), "sub", ".jarvis_vault.key")
+        k1 = V.key_from_file(p)
+        self.assertEqual(len(k1), 32)
+        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+        self.assertEqual(V.key_from_file(p), k1)

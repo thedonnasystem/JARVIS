@@ -116,6 +116,10 @@ BW_PROJECT_ID = os.environ.get("BW_PROJECT_ID")  # optional - default project fo
 try:
     import hq_vault
     VAULT_KEY = hq_vault.parse_key(os.environ.get("VAULT_KEY"))
+    if VAULT_KEY is None and os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"):
+        # No VAULT_KEY variable: keep the key on the service's private volume (created once, 0600),
+        # away from the ciphertext in the database. Set VAULT_KEY to take over from the file.
+        VAULT_KEY = hq_vault.key_from_file(os.path.join(os.environ["RAILWAY_VOLUME_MOUNT_PATH"], ".jarvis_vault.key"))
 except Exception as _e:  # a malformed key disables the built-in vault, never crashes the bot
     hq_vault, VAULT_KEY = None, None
     logging.getLogger(__name__).warning("built-in vault disabled: %s", _e)

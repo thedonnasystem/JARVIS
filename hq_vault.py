@@ -45,6 +45,22 @@ def parse_key(raw: str | None) -> bytes | None:
     raise VaultError("VAULT_KEY must be 32 random bytes in base64 (generate with: python -c \"import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())\")")
 
 
+def key_from_file(path: str) -> bytes:
+    """Read the vault key from `path`, creating it (owner-only, 0600) on first use. Used when VAULT_KEY is not set:
+    the key sits on the service's private volume, the ciphertext in the database, so neither alone opens a value."""
+    if os.path.exists(path):
+        with open(path, "r", encoding="ascii") as f:
+            k = parse_key(f.read())
+        if k is None:
+            raise VaultError("vault key file is empty")
+        return k
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(new_key())
+    return key_from_file(path)
+
+
 def new_key() -> str:
     return base64.urlsafe_b64encode(os.urandom(32)).decode()
 
