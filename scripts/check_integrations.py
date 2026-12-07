@@ -26,7 +26,7 @@ INTEGRATIONS = [
     ("scoped_tokens", "Supabase scoped office tokens (M1)", ["FZ_SCOPED_TOKENS"], ["FZ_GATEWAY_APIKEY"], ALL, True, "red", False),
     ("anthropic", "Anthropic API (Jarvis LLM; daily AI cap enforced in the database)", ["ANTHROPIC_API_KEY"], ["CLAUDE_MODEL", "HQ_MODEL_CHEAP", "HQ_MODEL_STANDARD", "HQ_MODEL_STRONG"], ALL, True, "yellow", True),
     ("railway", "Railway hosting (deploy metadata, set by Railway)", [], ["RAILWAY_DEPLOYMENT_ID", "RAILWAY_GIT_COMMIT_SHA"], ALL, True, "red", False),
-    ("vault", "Bitwarden Secrets Manager (OAuth / API tokens)", ["BW_ACCESS_TOKEN", "BW_ORGANIZATION_ID", "BW_PROJECT_ID"], [], ALL, True, "red", False),
+    ("vault", "Encrypted credential vault (built-in VAULT_KEY; Bitwarden optional)", ["VAULT_KEY"], ["BW_ACCESS_TOKEN", "BW_ORGANIZATION_ID", "BW_PROJECT_ID"], ALL, True, "red", False),
     ("llm_free", "Free / backup LLM providers", [], ["OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "NVIDIA_API_KEY", "GITHUB_MODELS_TOKEN"], ("fruition-factory",), True, "yellow", False),
     ("openai_voice", "OpenAI transcription (voice notes)", ["OPENAI_API_KEY"], ["TRANSCRIBE_MODEL"], ALL, True, "yellow", False),
     ("resend", "Resend email sending (CASL gate + suppression enforced)", ["RESEND_API_KEY", "MAIL_FROM"], ["MAIL_REPLY_TO"], ("donna", "wolf-squad", "monopoly", "ff-marketing"), True, "red", False),
