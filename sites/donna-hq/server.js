@@ -1,12 +1,15 @@
 const http = require('http'), zlib = require('zlib'), crypto = require('crypto');
 const crypto0 = require('crypto');
+const fs = require('fs'), path = require('path');
 let tpl = '', bad = [];
-{ const N = +process.env.NCH || 0, HS = (process.env.HS || '').split(','); let b = '';
+const TPL_FILE = path.join(__dirname, 'template.html'), CFG_FILE = path.join(__dirname, 'hq_config.json');
+if (fs.existsSync(TPL_FILE)) tpl = fs.readFileSync(TPL_FILE, 'utf8');   // deployed from the repo: the files win over the old env payload
+else { const N = +process.env.NCH || 0, HS = (process.env.HS || '').split(','); let b = '';
   if (N) { for (let i = 0; i < N; i++) { const c = (process.env['P' + i] || '').replace(/\s+/g, ''); if (crypto0.createHash('sha1').update(c).digest('hex').slice(0, 8) !== HS[i]) bad.push(i); b += c; } }
   else b = process.env.APP_GZ || '';
   if (bad.length) { console.error('BAD CHUNKS ' + bad.join(',')); tpl = '<h1>payload error</h1>'; }
   else tpl = zlib.gunzipSync(Buffer.from(b.replace(/\(([A-Za-z0-9+\/]+)\*(\d+)\)/g,(m,u,n)=>u.repeat(+n)), 'base64')).toString(); }
-const CF = JSON.parse(process.env.CONFIGS || '{}');
+const CF = fs.existsSync(CFG_FILE) ? JSON.parse(fs.readFileSync(CFG_FILE, 'utf8')) : JSON.parse(process.env.CONFIGS || '{}');
 const DEF = process.env.DEFAULT || '';
 const PASS = process.env.HQ_PASS || '';
 const tok = s => crypto.createHmac('sha256', PASS || 'x').update('donna:' + s).digest('hex').slice(0, 40);
