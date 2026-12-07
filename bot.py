@@ -111,6 +111,18 @@ CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3"
 BW_ACCESS_TOKEN = os.environ.get("BW_ACCESS_TOKEN")
 BW_ORGANIZATION_ID = os.environ.get("BW_ORGANIZATION_ID")
 BW_PROJECT_ID = os.environ.get("BW_PROJECT_ID")  # optional - default project for new secrets
+# Built-in vault (hq_vault): used when Bitwarden is not set up. VAULT_KEY lives only in
+# Railway Variables; the database holds AES-256-GCM ciphertext only.
+try:
+    import hq_vault
+    VAULT_KEY = hq_vault.parse_key(os.environ.get("VAULT_KEY"))
+    if VAULT_KEY is None and os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"):
+        # No VAULT_KEY variable: keep the key on the service's private volume (created once, 0600),
+        # away from the ciphertext in the database. Set VAULT_KEY to take over from the file.
+        VAULT_KEY = hq_vault.key_from_file(os.path.join(os.environ["RAILWAY_VOLUME_MOUNT_PATH"], ".jarvis_vault.key"))
+except Exception as _e:  # a malformed key disables the built-in vault, never crashes the bot
+    hq_vault, VAULT_KEY = None, None
+    logging.getLogger(__name__).warning("built-in vault disabled: %s", _e)
 
 # How long an approval request waits for a yes/no tap before giving up.
 APPROVAL_TIMEOUT_SECONDS = 300
@@ -536,6 +548,37 @@ def get_vault_secret_id(name: str) -> str | None:
             row = conn.execute(
                 "SELECT secret_id FROM vault_index WHERE name = ? COLLATE NOCASE", (name,)
             ).fetchone()
+    return row[0] if row else None
+
+
+def init_vault_local() -> None:
+    """Ciphertext store for the built-in vault (hq_vault). Never holds a readable value."""
+    ddl = "CREATE TABLE IF NOT EXISTS vault_local (id TEXT PRIMARY KEY, name TEXT NOT NULL, blob TEXT NOT NULL, created_at {ts})"
+    if IS_POSTGRES:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(ddl.format(ts="TIMESTAMPTZ NOT NULL DEFAULT now()"))
+        return
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(ddl.format(ts="TEXT NOT NULL DEFAULT (datetime('now'))"))
+
+
+def _vault_local_put(sid: str, name: str, blob: str) -> None:
+    if IS_POSTGRES:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO vault_local (id, name, blob) VALUES (%s, %s, %s)", (sid, name, blob))
+        return
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("INSERT INTO vault_local (id, name, blob) VALUES (?, ?, ?)", (sid, name, blob))
+
+
+def _vault_local_load(sid: str) -> str | None:
+    if IS_POSTGRES:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT blob FROM vault_local WHERE id = %s", (sid,))
+            row = cur.fetchone()
+    else:
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute("SELECT blob FROM vault_local WHERE id = ?", (sid,)).fetchone()
     return row[0] if row else None
 
 
@@ -1426,15 +1469,49 @@ _bw_client = None
 _bw_authenticated = False
 
 
-def vault_configured() -> bool:
+def bitwarden_configured() -> bool:
     return bool(BW_ACCESS_TOKEN and BW_ORGANIZATION_ID)
+
+
+def local_vault_configured() -> bool:
+    return bool(hq_vault and VAULT_KEY)
+
+
+def vault_configured() -> bool:
+    """True when either Bitwarden or the built-in encrypted vault can hold a credential."""
+    return bitwarden_configured() or local_vault_configured()
+
+
+def vault_org_id() -> str:
+    return BW_ORGANIZATION_ID if bitwarden_configured() else "local"
+
+
+_local_vault = None
+
+
+def _get_local_vault():
+    global _local_vault
+    if not local_vault_configured():
+        return None
+    if _local_vault is None:
+        init_vault_local()
+        _local_vault = hq_vault.LocalVault(VAULT_KEY, _vault_local_put, _vault_local_load)
+    return _local_vault
+
+
+def _vault_client():
+    """Blocking. Router over Bitwarden (when set up) and the built-in vault: new secrets go to
+    Bitwarden if configured, else built-in; built-in ids (lv:...) always open from the built-in vault."""
+    if not vault_configured():
+        return None
+    return hq_vault.Router(_get_bw_client(), _get_local_vault()) if hq_vault else _get_bw_client()
 
 
 def _get_bw_client():
     """Blocking helper - always call via asyncio.to_thread."""
     global _bw_client, _bw_authenticated
-    if not vault_configured():
-        return None
+    if not bitwarden_configured():
+        return _get_local_vault()
     from bitwarden_sdk import BitwardenClient
 
     if _bw_client is None:
@@ -1450,11 +1527,11 @@ async def vault_store(key: str, value: str, note: str = "") -> str:
     the value itself is never returned/logged from here."""
 
     def _create() -> str:
-        client = _get_bw_client()
+        client = _vault_client()
         if client is None:
-            raise RuntimeError("Bitwarden Secrets Manager isn't configured.")
+            raise RuntimeError("The vault isn't configured.")
         project_ids = [BW_PROJECT_ID] if BW_PROJECT_ID else None
-        resp = client.secrets().create(BW_ORGANIZATION_ID, key, value, note, project_ids)
+        resp = client.secrets().create(vault_org_id(), key, value, note, project_ids)
         return str(resp.data.id)
 
     return await asyncio.to_thread(_create)
@@ -1462,9 +1539,9 @@ async def vault_store(key: str, value: str, note: str = "") -> str:
 
 async def vault_retrieve(secret_id: str) -> str:
     def _get() -> str:
-        client = _get_bw_client()
+        client = _vault_client()
         if client is None:
-            raise RuntimeError("Bitwarden Secrets Manager isn't configured.")
+            raise RuntimeError("The vault isn't configured.")
         resp = client.secrets().get(secret_id)
         return resp.data.value
 
@@ -1971,8 +2048,8 @@ async def handle_operations_agent(
             return "store_credential needs name and value."
         if not vault_configured():
             return (
-                "The Bitwarden vault isn't configured yet - BW_ACCESS_TOKEN and "
-                "BW_ORGANIZATION_ID are missing from Railway's Variables. Tell "
+                "The vault isn't configured yet - neither VAULT_KEY nor "
+                "BW_ACCESS_TOKEN/BW_ORGANIZATION_ID is in Railway's Variables. Tell "
                 "Moe this credential could NOT be saved anywhere safe."
             )
         try:
@@ -1986,11 +2063,11 @@ async def handle_operations_agent(
             agent="operations",
             category="account",
             key=name,
-            value=f"Credential '{name}' stored in the Bitwarden vault.",
+            value=f"Credential '{name}' stored in the encrypted vault.",
         )
         if redact is not None:
             redact.append(value)
-        return f"SUCCESS: '{name}' is now stored in the Bitwarden vault."
+        return f"SUCCESS: '{name}' is now stored in the encrypted vault."
 
     if action == "get_credential":
         name = (tool_input.get("name") or "").strip()
@@ -2601,9 +2678,13 @@ def main() -> None:
             "Variables."
         )
 
+    if bitwarden_configured():
+        logger.info("Vault: Bitwarden Secrets Manager")
+    elif local_vault_configured():
+        logger.info("Vault: built-in encrypted vault (VAULT_KEY)")
     if not vault_configured():
         logger.warning(
-            "BW_ACCESS_TOKEN/BW_ORGANIZATION_ID not set - the Bitwarden vault "
+            "VAULT_KEY and BW_ACCESS_TOKEN/BW_ORGANIZATION_ID not set - the Bitwarden vault "
             "(store_credential/get_credential) is disabled until both are "
             "added to Railway's Variables."
         )
@@ -2643,7 +2724,7 @@ def main() -> None:
         hq_web.configure(jarvis_reply)
         try:  # Jarvis hands store generated passwords and API tokens in this same Bitwarden vault (values never reach the database or a model)
             import hq_hands
-            hq_hands.configure_vault(_get_bw_client if vault_configured() else None, BW_ORGANIZATION_ID, BW_PROJECT_ID, save_vault_index)
+            hq_hands.configure_vault(_vault_client if vault_configured() else None, vault_org_id(), BW_PROJECT_ID, save_vault_index)
         except Exception:
             logger.exception("jarvis hands vault not configured")
         app.job_queue.run_repeating(hq_web.poll, interval=hq_web.POLL_SECONDS, first=20, name="hq-web",
