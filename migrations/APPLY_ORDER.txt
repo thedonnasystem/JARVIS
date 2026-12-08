@@ -72,6 +72,7 @@
 20261216_donna_booking_misses_v1.sql
 20261217_donna_proposal_followups_v1.sql
 20261218_donna_unsubscribe_hardening_v1.sql
+20261219_donna_app_records_v1.sql
 20261112_lockdown_v1.sql
 20261121_postlock_backup_identity_v1.sql
 20261122_postlock_backup_identity_v2.sql
