@@ -10,7 +10,7 @@ const L = require('./lib');
 const S = require('./store');
 const { Integrations } = require('./integrations');
 
-const MODULES = ['tenants', 'crm', 'messaging', 'bookings', 'receptionist', 'orders', 'automations', 'social', 'ads', 'recruiting', 'billing', 'ai', 'hq', 'office'];
+const MODULES = ['tenants', 'crm', 'messaging', 'bookings', 'receptionist', 'orders', 'automations', 'social', 'ads', 'recruiting', 'billing', 'ai', 'hq', 'office', 'studio'];
 
 function createApi({ store, env = process.env, fetchImpl, adminCheck, clock } = {}) {
   store = store || S.fromEnv(env);
@@ -61,9 +61,9 @@ function createApi({ store, env = process.env, fetchImpl, adminCheck, clock } = 
     const u = new URL(req.url, 'http://x');
     const path = u.pathname.replace(/^\/api/, '') || '/';
     const send = (status, body, headers = {}) => {
-      const isText = typeof body === 'string';
-      res.writeHead(status, { 'content-type': isText ? (headers['content-type'] || 'text/plain; charset=utf-8') : 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
-      res.end(isText ? body : JSON.stringify(body));
+      const isText = typeof body === 'string', isBuf = Buffer.isBuffer(body);
+      res.writeHead(status, { 'content-type': isText ? (headers['content-type'] || 'text/plain; charset=utf-8') : isBuf ? (headers['content-type'] || 'application/octet-stream') : 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
+      res.end(isText || isBuf ? body : JSON.stringify(body));
     };
     try {
       let match = null, wrongMethod = false;
@@ -94,7 +94,13 @@ function createApi({ store, env = process.env, fetchImpl, adminCheck, clock } = 
   }
 
   // Background work: due follow-up steps, scheduled texts, review requests, monthly invoices, ad syncs.
+  let ticking = false;
   async function tick() {
+    if (ticking) return { skipped: 'previous run still going' };
+    ticking = true;
+    try { return await tickOnce(); } finally { ticking = false; }
+  }
+  async function tickOnce() {
     const results = {};
     for (const m of MODULES) if (ctx.mod[m] && ctx.mod[m].tick) {
       try { results[m] = await ctx.mod[m].tick(); } catch (e) { results[m] = { error: e.message }; console.error('tick failed', m, e.message); }

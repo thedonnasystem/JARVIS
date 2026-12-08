@@ -1,0 +1,324 @@
+'use strict';
+// Donna's content studio: she writes UGC-style videos of herself (the Donna character), voices them, renders them on
+// the free GPU worker (Wan 2.2 S2V talking head, ComfyUI), and after the owner approves the finished video she posts
+// it to Instagram Reels, Facebook, YouTube Shorts and TikTok. Posting is an office approval ("content_post"), so the
+// same earned-trust rule decides when she may post on her own. No paid ads here (owner's call: content only for now).
+//
+// Every post is labelled as AI-generated where the platform's API allows it (TikTok is_aigc, YouTube containsSyntheticMedia).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+
+module.exports = (r, ctx) => {
+  const { store, L } = ctx;
+  const OFFICE = 'donna';
+  const WF = path.join(__dirname, '..', '..', 'studio', 'wan22_s2v_14b.json');
+  const FPS = 16, MAX_FRAMES = 77, W = 480, H = 832;
+  const NEG = 'low quality, blurry, distorted face, extra fingers, deformed hands, static, subtitles, watermark';
+  const PLATFORMS = ['instagram', 'facebook', 'youtube', 'tiktok'];
+  const DEF = {
+    content: { posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
+    persona: { name: 'Donna', look: 'a woman with long burgundy hair, glasses, a black blazer with gold trim, in a modern office, natural light, looking at the camera, speaking', image_media_id: null, voice: { provider: 'kokoro', voice_id: 'af_heart' } },
+  };
+  const fetchImpl = (...a) => ctx.integrations.fetch(...a);
+
+  // ---- settings ---------------------------------------------------------------------------------------------
+  async function settings() {
+    const [s] = await store.find(OFFICE, 'studio_settings', {});
+    return { id: s && s.id, content: { ...DEF.content, ...((s && s.content) || {}) }, persona: { ...DEF.persona, ...((s && s.persona) || {}), voice: { ...DEF.persona.voice, ...(((s && s.persona) || {}).voice || {}) } } };
+  }
+  async function save(patch) { const [s] = await store.find(OFFICE, 'studio_settings', {}); return s ? store.update(OFFICE, 'studio_settings', s.id, patch) : store.insert(OFFICE, 'studio_settings', patch); }
+
+  // ---- media (Supabase Storage when the database is set, else the container's temp folder) ----------------------
+  const SB = () => (ctx.env.DONNA_SUPABASE_URL && ctx.env.DONNA_SUPABASE_KEY) ? { url: ctx.env.DONNA_SUPABASE_URL.replace(/\/+$/, ''), key: ctx.env.DONNA_SUPABASE_KEY } : null;
+  const LOCAL = path.join(os.tmpdir(), 'donna-media');
+  let bucketReady = false;
+  async function putMedia(buf, mime, label = '') {
+    const id = 'm_' + crypto.randomBytes(10).toString('hex') + extOf(mime);
+    const sb = SB();
+    if (sb) {
+      const h = { authorization: 'Bearer ' + sb.key, apikey: sb.key };
+      if (!bucketReady) { await fetchImpl(sb.url + '/storage/v1/bucket', { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ id: 'donna-media', name: 'donna-media', public: false }) }).catch(() => {}); bucketReady = true; }
+      const res = await fetchImpl(`${sb.url}/storage/v1/object/donna-media/${id}`, { method: 'POST', headers: { ...h, 'content-type': mime, 'x-upsert': 'true' }, body: buf });
+      if (!res.ok) throw new L.HttpError(502, 'media upload failed ' + res.status);
+    } else { fs.mkdirSync(LOCAL, { recursive: true }); fs.writeFileSync(path.join(LOCAL, id), buf); }
+    await store.insert(OFFICE, 'media', { id, mime, size: buf.length, label: L.str(label, 120), backend: sb ? 'supabase' : 'local' });
+    return id;
+  }
+  async function getMedia(id) {
+    const m = await store.get(OFFICE, 'media', id); if (!m) return null;
+    if (m.backend === 'supabase') { const sb = SB(); if (!sb) return null; const res = await fetchImpl(`${sb.url}/storage/v1/object/donna-media/${id}`, { headers: { authorization: 'Bearer ' + sb.key, apikey: sb.key } }); if (!res.ok) return null; return { mime: m.mime, buf: Buffer.from(await res.arrayBuffer()) }; }
+    const f = path.join(LOCAL, path.basename(id)); return fs.existsSync(f) ? { mime: m.mime, buf: fs.readFileSync(f) } : null;
+  }
+  function extOf(mime) { return { 'video/mp4': '.mp4', 'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[mime] || ''; }
+  const signKey = () => L.appKey(ctx.env) || Buffer.from(String(ctx.env.DONNA_ADMIN_TOKEN || 'donna-media'));
+  function publicUrl(id, ttlSec = 6 * 3600) {
+    const e = Math.floor(Date.parse(ctx.now()) / 1000) + ttlSec;
+    const s = crypto.createHmac('sha256', signKey()).update(`media:${id}:${e}`).digest('hex').slice(0, 32);
+    return `${(ctx.env.PUBLIC_URL || 'https://donna-hq-production.up.railway.app').replace(/\/+$/, '')}/api/public/media/${id}?e=${e}&s=${s}`;
+  }
+  ctx.media = { put: putMedia, get: getMedia, publicUrl };
+
+  // ---- GPU worker (same worker as Jarvis's creative studio: ComfyUI behind a bearer-token proxy) -------------------
+  async function worker() { const c = await ctx.integrations.connected(OFFICE, 'studio'); return c && c.url ? { base: c.url.replace(/\/+$/, ''), auth: { authorization: 'Bearer ' + c.token } } : null; }
+  async function workerHealth() {
+    const w = await worker(); if (!w) return { connected: false };
+    try { const res = await fetchImpl(w.base + '/fz/health', { headers: w.auth }); return { connected: true, up: res.ok }; } catch { return { connected: true, up: false }; }
+  }
+  async function upload(w, buf, filename, mime) {
+    const fd = new FormData(); fd.append('image', new Blob([buf], { type: mime }), filename); fd.append('overwrite', 'true');
+    const res = await fetchImpl(w.base + '/upload/image', { method: 'POST', headers: w.auth, body: fd });
+    if (!res.ok) throw new Error('worker upload refused ' + res.status);
+    return (await res.json()).name;
+  }
+  function fill(graph, p) {
+    const s = JSON.stringify(graph).replace(/"\{\{(\w+)\}\}"/g, (m, k) => { if (!(k in p)) throw new Error('workflow gap ' + k); return JSON.stringify(p[k]); });
+    return JSON.parse(s);
+  }
+
+  // ---- voice ----------------------------------------------------------------------------------------------------
+  // Returns { buf, mime, seconds }. ElevenLabs (owner's plan) with timestamps for an exact length, else free Kokoro on the worker.
+  async function speak(text, voice) {
+    if (voice.provider === 'elevenlabs') {
+      const c = await ctx.integrations.connected(OFFICE, 'elevenlabs'); if (!c) throw new Error('ElevenLabs not connected');
+      const res = await fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice.voice_id || c.voice_id)}/with-timestamps?output_format=mp3_44100_128`, { method: 'POST', headers: { 'xi-api-key': c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ text, model_id: 'eleven_multilingual_v2' }) });
+      if (!res.ok) throw new Error('voice refused ' + res.status);
+      const j = await res.json(); const ends = ((j.alignment || {}).character_end_times_seconds) || [];
+      return { buf: Buffer.from(j.audio_base64, 'base64'), mime: 'audio/mpeg', seconds: ends.length ? ends[ends.length - 1] : text.split(/\s+/).length / 2.6 };
+    }
+    const w = await worker(); if (!w) throw new Error('studio worker not connected');
+    const res = await fetchImpl(w.base + '/fz/tts', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ text, voice: voice.voice_id || 'af_heart' }) });
+    if (!res.ok) throw new Error('worker voice refused ' + res.status);
+    const buf = Buffer.from(await res.arrayBuffer());
+    return { buf, mime: 'audio/wav', seconds: wavSeconds(buf) || text.split(/\s+/).length / 2.6 };
+  }
+  function wavSeconds(b) { try { if (b.toString('ascii', 0, 4) !== 'RIFF') return 0; const rate = b.readUInt32LE(28); let i = 12; while (i < b.length - 8) { const id = b.toString('ascii', i, i + 4), sz = b.readUInt32LE(i + 4); if (id === 'data') return sz / rate; i += 8 + sz; } } catch { /* not a wav */ } return 0; }
+
+  // A chunk renders at most 77 frames (~4.8 s): split the script at sentence/comma boundaries into chunks of ~12 words.
+  function chunks(script) {
+    const parts = String(script).replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+/);
+    const out = [];
+    for (const p of parts) {
+      const words = p.split(' ');
+      if (words.length <= 12) { out.push(p); continue; }
+      let cur = [];
+      for (const w of words) { cur.push(w); if (cur.length >= 9 && /[,;:]$/.test(w) || cur.length >= 12) { out.push(cur.join(' ')); cur = []; } }
+      if (cur.length) out.push(cur.join(' '));
+    }
+    return out.filter(Boolean).slice(0, 6);
+  }
+
+  // ---- writing posts ----------------------------------------------------------------------------------------------
+  async function writePosts(n, idea) {
+    const st = await settings(); const c = st.content, p = st.persona;
+    const recent = (await store.find(OFFICE, 'posts', {}, { limit: 20 })).map(x => `- ${x.hook}`).join('\n');
+    const res = await ctx.officeThink('creator',
+      `You are ${p.name}, the AI front desk of Donna.AI, and you make short vertical videos of yourself talking to camera for local business owners (UGC style: natural, direct, scroll-stopping first line). Tone: ${c.tone}.\nRules: speak as an AI (never pretend to be a human employee), no fake stats, no fake testimonials, no made-up client names, no prices unless they are in memory, one idea per video, end with a soft call to action (e.g. "follow for more" or "link in bio").\nMemory (follow it):\n${await ctx.officeRecall('content video post ' + c.pillars.join(' '), 25)}`,
+      `Write ${n} video${n > 1 ? 's' : ''}${idea ? ` about: ${idea}` : ` across these pillars: ${c.pillars.join('; ')}`}. Each script is ${Math.round(c.seconds * 2.4)}-${Math.round(c.seconds * 2.8)} words (about ${c.seconds} seconds spoken), short sentences.\nAvoid repeating these recent hooks:\n${recent || 'none'}\nReturn ONLY JSON: [{"pillar":"","hook":"first line, max 10 words","script":"full spoken words including the hook","caption":"post caption, 1-3 short lines","hashtags":["5-8 tags without #"],"scene":"short visual note: setting, mood, gesture"}]`, 2500);
+    if (!res.ok) return { error: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error };
+    const raw = res.text.match(/\[[\s\S]*\]/); let list = []; try { list = JSON.parse(raw ? raw[0] : '[]'); } catch { list = []; }
+    const made = [];
+    for (const x of list.slice(0, n)) {
+      if (!x.script || !x.hook) continue;
+      made.push(await store.insert(OFFICE, 'posts', { pillar: L.str(x.pillar, 80), hook: L.str(x.hook, 120), script: L.str(x.script, 1200), caption: L.str(x.caption, 1500), hashtags: (x.hashtags || []).map(h => String(h).replace(/^#/, '').replace(/\s+/g, '')).filter(Boolean).slice(0, 10), scene: L.str(x.scene, 300), status: 'queued_render', day: ctx.now().slice(0, 10), tries: 0 }));
+    }
+    return { written: made.length, posts: made.map(x => x.id) };
+  }
+  async function createPosts() {
+    const st = await settings();
+    if (!st.persona.image_media_id) return { skipped: 'no Donna character image yet (Content > Donna\'s look)' };
+    const today = ctx.now().slice(0, 10);
+    const have = (await store.find(OFFICE, 'posts', { day: today }, { limit: 100 })).length;
+    const need = Math.max(0, (st.content.posts_per_day || 2) - have);
+    if (!need) return { skipped: 'today\'s posts already written' };
+    return writePosts(need);
+  }
+
+  // ---- rendering (one step per tick, never blocks: voice+submit, then poll) -----------------------------------------
+  async function renderQueue() {
+    const w = await worker(); if (!w) return { skipped: 'studio worker not connected' };
+    const st = await settings();
+    let started = 0, finished = 0;
+    for (const post of await store.find(OFFICE, 'posts', { status: 'rendering' }, { limit: 10 })) {
+      try { if (await poll(w, post)) finished++; } catch (e) { await failPost(post, e.message); }
+    }
+    for (const post of await store.find(OFFICE, 'posts', { status: 'queued_render' }, { order: 'created_at', asc: true, limit: 2 })) {
+      try { await submit(w, st, post); started++; } catch (e) { await failPost(post, e.message); }
+    }
+    return { started, finished };
+  }
+  async function failPost(post, error) {
+    const tries = (post.tries || 0) + 1;
+    await store.update(OFFICE, 'posts', post.id, tries < 3 ? { status: 'queued_render', tries, error } : { status: 'failed', tries, error });
+  }
+  async function submit(w, st, post) {
+    const img = await getMedia(st.persona.image_media_id); if (!img) throw new Error('character image missing');
+    const ref = await upload(w, img.buf, 'donna_ref' + extOf(img.mime), img.mime);
+    const graph = JSON.parse(fs.readFileSync(WF, 'utf8'));
+    const jobs = [];
+    const seed = parseInt(crypto.createHash('sha256').update('donna|' + st.persona.look).digest('hex').slice(0, 8), 16);
+    for (const [i, text] of chunks(post.script).entries()) {
+      const v = await speak(text, st.persona.voice);
+      const audioName = await upload(w, v.buf, `donna_${post.id}_${i}${extOf(v.mime)}`, v.mime);
+      const frames = Math.min(MAX_FRAMES, Math.floor(Math.max(1, Math.ceil(v.seconds)) * FPS / 4) * 4 + 1);
+      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. Natural talking-head selfie video, vertical, realistic, subtle hand gestures, eye contact.`.slice(0, 2000), negative: NEG, width: W, height: H, frames, fps: FPS, seed, ref_image: ref, audio_file: audioName });
+      const res = await fetchImpl(w.base + '/prompt', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: g, client_id: 'donna-' + post.id }) });
+      if (!res.ok) throw new Error('worker refused the job ' + res.status + ' ' + (await res.text()).slice(0, 200));
+      jobs.push({ prompt_id: (await res.json()).prompt_id, seconds: v.seconds, done: false });
+    }
+    await store.update(OFFICE, 'posts', post.id, { status: 'rendering', jobs, submitted_at: ctx.now(), error: null });
+  }
+  async function poll(w, post) {
+    const jobs = post.jobs || []; let changed = false;
+    for (const j of jobs) {
+      if (j.done) continue;
+      const res = await fetchImpl(`${w.base}/history/${j.prompt_id}`, { headers: w.auth }); if (!res.ok) continue;
+      const h = (await res.json())[j.prompt_id]; if (!h) continue;
+      if (h.status && h.status.status_str === 'error') throw new Error('render failed on the worker');
+      const files = []; for (const node of Object.values(h.outputs || {})) for (const v of Object.values(node || {})) if (Array.isArray(v)) files.push(...v.filter(x => x && /\.(mp4|webm|mov)$/i.test(x.filename || '')));
+      if (!files.length) continue;
+      const f = files[0];
+      const vr = await fetchImpl(`${w.base}/view?${new URLSearchParams({ filename: f.filename, subfolder: f.subfolder || '', type: 'output' })}`, { headers: w.auth });
+      if (!vr.ok) throw new Error('could not download the render');
+      j.media_id = await putMedia(Buffer.from(await vr.arrayBuffer()), 'video/mp4', `chunk of ${post.id}`); j.done = true; changed = true;
+    }
+    if (jobs.length && jobs.every(j => j.done)) {
+      const parts = []; for (const j of jobs) parts.push((await getMedia(j.media_id)).buf);
+      const final = parts.length === 1 ? parts[0] : await concat(parts);
+      const media_id = await putMedia(final, 'video/mp4', 'post ' + post.id);
+      await store.update(OFFICE, 'posts', post.id, { status: 'ready', jobs, media_id, rendered_at: ctx.now() });
+      const caption = `${post.caption}\n\n${(post.hashtags || []).map(h => '#' + h).join(' ')}`.trim();
+      const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
+      await store.update(OFFICE, 'posts', post.id, { approval_id: a.id, status: a.status === 'auto_sent' ? 'published' : 'waiting_approval' });
+      return true;
+    }
+    if (changed) await store.update(OFFICE, 'posts', post.id, { jobs });
+    return false;
+  }
+  // Join chunks with ffmpeg (bundled via ffmpeg-static). Same codec settings per chunk, so a stream copy is enough.
+  function ffmpegPath() { try { return require('ffmpeg-static'); } catch { return null; } }
+  async function concat(parts) {
+    const bin = ffmpegPath(); if (!bin) throw new Error('ffmpeg not installed: cannot join video chunks');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-cat-'));
+    const list = parts.map((b, i) => { const f = path.join(dir, `p${i}.mp4`); fs.writeFileSync(f, b); return `file '${f}'`; }).join('\n');
+    fs.writeFileSync(path.join(dir, 'list.txt'), list);
+    const out = path.join(dir, 'out.mp4');
+    await new Promise((res, rej) => execFile(bin, ['-y', '-f', 'concat', '-safe', '0', '-i', path.join(dir, 'list.txt'), '-c', 'copy', '-movflags', '+faststart', out], { timeout: 120000 }, e => (e ? rej(new Error('joining chunks failed')) : res())));
+    const buf = fs.readFileSync(out); fs.rmSync(dir, { recursive: true, force: true }); return buf;
+  }
+
+  // ---- publishing (called by the office when a content_post is approved) -------------------------------------------
+  const G = 'https://graph.facebook.com/v21.0';
+  async function j(res) { const t = await res.text(); let b; try { b = JSON.parse(t); } catch { b = { raw: t.slice(0, 200) }; } if (!res.ok) throw new Error((b.error && (b.error.message || b.error)) || ('HTTP ' + res.status)); return b; }
+  const PUB = {
+    async facebook(c, url, caption) { const b = await j(await fetchImpl(`${G}/${c.page_id}/videos`, { method: 'POST', body: new URLSearchParams({ file_url: url, description: caption, access_token: c.page_token }) })); return b.id; },
+    async instagram(c, url, caption) {
+      const m = await j(await fetchImpl(`${G}/${c.ig_user_id}/media`, { method: 'POST', body: new URLSearchParams({ media_type: 'REELS', video_url: url, caption, access_token: c.page_token }) }));
+      for (let i = 0; i < 40; i++) {
+        const s = await j(await fetchImpl(`${G}/${m.id}?fields=status_code&access_token=${encodeURIComponent(c.page_token)}`));
+        if (s.status_code === 'FINISHED') break; if (s.status_code === 'ERROR') throw new Error('Instagram could not process the video');
+        await new Promise(r => setTimeout(r, ctx.env.NODE_ENV === 'test' ? 1 : 3000));
+      }
+      return (await j(await fetchImpl(`${G}/${c.ig_user_id}/media_publish`, { method: 'POST', body: new URLSearchParams({ creation_id: m.id, access_token: c.page_token }) }))).id;
+    },
+    async youtube(c, url, caption, post, buf) {
+      const tok = await j(await fetchImpl('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ client_id: c.client_id, client_secret: c.client_secret, refresh_token: c.refresh_token, grant_type: 'refresh_token' }) }));
+      const meta = { snippet: { title: `${post.hook} #Shorts`.slice(0, 100), description: caption.slice(0, 4900), tags: (post.hashtags || []).slice(0, 10), categoryId: '22' }, status: { privacyStatus: 'public', selfDeclaredMadeForKids: false, containsSyntheticMedia: true } };
+      const bnd = 'donna' + crypto.randomBytes(8).toString('hex');
+      const body = Buffer.concat([Buffer.from(`--${bnd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${bnd}\r\nContent-Type: video/mp4\r\n\r\n`), buf, Buffer.from(`\r\n--${bnd}--`)]);
+      return (await j(await fetchImpl('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status', { method: 'POST', headers: { authorization: 'Bearer ' + tok.access_token, 'content-type': `multipart/related; boundary=${bnd}` }, body }))).id;
+    },
+    async tiktok(c, url, caption) {
+      const b = await j(await fetchImpl('https://open.tiktokapis.com/v2/post/publish/video/init/', { method: 'POST', headers: { authorization: 'Bearer ' + c.access_token, 'content-type': 'application/json; charset=UTF-8' },
+        body: JSON.stringify({ post_info: { title: caption.slice(0, 2200), privacy_level: c.privacy || 'SELF_ONLY', is_aigc: true, disable_comment: false }, source_info: { source: 'PULL_FROM_URL', video_url: url } }) }));
+      return (b.data || {}).publish_id;
+    },
+  };
+  const NEEDS = { facebook: ['meta', ['page_id', 'page_token']], instagram: ['meta', ['ig_user_id', 'page_token']], youtube: ['youtube', ['client_id', 'client_secret', 'refresh_token']], tiktok: ['tiktok', ['access_token']] };
+  async function connectedPlatforms() {
+    const out = {};
+    for (const [pl, [integ, keys]] of Object.entries(NEEDS)) { const c = await ctx.integrations.creds(OFFICE, integ); out[pl] = keys.every(k => c[k]) ? c : null; }
+    return out;
+  }
+  ctx.publishContent = async (a) => {
+    const post = await store.get(OFFICE, 'posts', a.meta && a.meta.post_id); if (!post) return { ok: false, error: 'post not found' };
+    const st = await settings(); const conn = await connectedPlatforms();
+    const targets = (st.content.platforms || PLATFORMS).filter(p => conn[p]);
+    if (!targets.length) return { ok: false, not_connected: true, error: 'No social accounts connected yet (Content > Accounts).' };
+    const media = await getMedia(a.meta.media_id || post.media_id); if (!media) return { ok: false, error: 'video file missing' };
+    const url = publicUrl(a.meta.media_id || post.media_id);
+    const published = {}, errors = {};
+    for (const p of targets) { try { published[p] = await PUB[p](conn[p], url, a.body, post, media.buf); } catch (e) { errors[p] = e.message; } }
+    await store.update(OFFICE, 'posts', post.id, { status: Object.keys(published).length ? 'published' : 'failed', published, publish_errors: errors, published_at: ctx.now(), caption_final: a.body });
+    if (!Object.keys(published).length) return { ok: false, error: 'every platform refused: ' + JSON.stringify(errors).slice(0, 300) };
+    return { ok: true, published, partial: Object.keys(errors).length ? 'some platforms failed: ' + JSON.stringify(errors).slice(0, 300) : null };
+  };
+
+  // ---- endpoints ------------------------------------------------------------------------------------------------
+  r.get('/admin/studio', async () => {
+    const st = await settings(); const posts = await store.find(OFFICE, 'posts', {}, { limit: 500 });
+    const conn = await connectedPlatforms();
+    const voiceOk = st.persona.voice.provider === 'elevenlabs' ? !!(await ctx.integrations.connected(OFFICE, 'elevenlabs')) : true;
+    return { ...st, worker: await workerHealth(), voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
+      counts: ['queued_render', 'rendering', 'waiting_approval', 'published', 'failed'].reduce((m, s) => ({ ...m, [s]: posts.filter(x => x.status === s).length }), {}) };
+  }, 'admin');
+  r.patch('/admin/studio/settings', async ({ body }) => {
+    const cur = await settings(); const patch = {};
+    if (body.content) {
+      const c = { ...cur.content, ...L.pick(body.content, ['posts_per_day', 'platforms', 'pillars', 'tone', 'seconds']) };
+      c.posts_per_day = Math.max(0, Math.min(6, L.num(c.posts_per_day, 2))); c.seconds = Math.max(6, Math.min(30, L.num(c.seconds, 15)));
+      c.platforms = (c.platforms || []).filter(p => PLATFORMS.includes(p)); c.pillars = (c.pillars || []).map(x => L.str(x, 120)).filter(Boolean).slice(0, 12); c.tone = L.str(c.tone, 200);
+      patch.content = c;
+    }
+    if (body.persona) patch.persona = { ...cur.persona, ...L.pick(body.persona, ['name', 'look']), voice: cur.persona.voice };
+    await save(patch); return settings();
+  }, 'admin');
+  r.post('/admin/studio/persona/image', async ({ body }) => {
+    L.need(body, 'data_base64');
+    const mime = ['image/png', 'image/jpeg', 'image/webp'].includes(body.mime) ? body.mime : 'image/png';
+    const buf = Buffer.from(String(body.data_base64).replace(/^data:[^,]+,/, ''), 'base64');
+    if (buf.length < 1000 || buf.length > 12e6) throw L.bad('image must be between 1 KB and 12 MB');
+    const id = await putMedia(buf, mime, 'Donna character');
+    const cur = await settings(); await save({ persona: { ...cur.persona, image_media_id: id } });
+    await ctx.officeRemember('fact', `Donna's character image was set on ${ctx.now().slice(0, 10)} (media ${id}).`, { topic: 'content', source: 'owner' });
+    return { image_media_id: id };
+  }, 'admin');
+  // Voice options from ElevenLabs voice design: three previews to listen to, the owner picks one.
+  r.post('/admin/studio/voices/design', async ({ body }) => {
+    const c = await ctx.integrations.connected(OFFICE, 'elevenlabs'); if (!c) throw new L.HttpError(503, 'Connect ElevenLabs first (ELEVENLABS_API_KEY)');
+    const st = await settings();
+    const desc = L.str(body.description, 500) || 'Confident, warm, polished woman in her early 30s, North American accent, clear and friendly, sounds like a sharp executive assistant, natural not robotic';
+    const res = await fetchImpl('https://api.elevenlabs.io/v1/text-to-voice/design', { method: 'POST', headers: { 'xi-api-key': c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ voice_description: desc, text: `Hi, I'm ${st.persona.name}. I answer every call for your business, day or night, and I book the appointments while you work. Want to hear how?` }) });
+    const out = await j(res);
+    const options = [];
+    for (const pv of (out.previews || []).slice(0, 3)) options.push(await store.insert(OFFICE, 'voice_options', { generated_voice_id: pv.generated_voice_id, description: desc, media_id: await putMedia(Buffer.from(pv.audio_base_64, 'base64'), 'audio/mpeg', 'voice preview') }));
+    return options;
+  }, 'admin');
+  r.get('/admin/studio/voices', async () => store.find(OFFICE, 'voice_options', {}, { limit: 30 }), 'admin');
+  r.post('/admin/studio/voices/choose', async ({ body }) => {
+    const st = await settings();
+    if (body.kokoro) { await save({ persona: { ...st.persona, voice: { provider: 'kokoro', voice_id: L.str(body.kokoro, 40) } } }); return settings(); }
+    L.need(body, 'option_id');
+    const opt = await store.get(OFFICE, 'voice_options', body.option_id); if (!opt) throw L.notFound('voice option not found');
+    const c = await ctx.integrations.connected(OFFICE, 'elevenlabs'); if (!c) throw new L.HttpError(503, 'Connect ElevenLabs first');
+    const v = await j(await fetchImpl('https://api.elevenlabs.io/v1/text-to-voice', { method: 'POST', headers: { 'xi-api-key': c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ voice_name: `${st.persona.name} (Donna.AI)`, voice_description: opt.description, generated_voice_id: opt.generated_voice_id }) }));
+    await save({ persona: { ...st.persona, voice: { provider: 'elevenlabs', voice_id: v.voice_id } } });
+    await ctx.officeRemember('fact', `Donna's voice was chosen on ${ctx.now().slice(0, 10)} (ElevenLabs voice ${v.voice_id}).`, { topic: 'content', source: 'owner' });
+    return settings();
+  }, 'admin');
+  r.get('/admin/studio/posts', async ({ query }) => store.find(OFFICE, 'posts', query.status ? { status: query.status } : {}, { limit: 200 }), 'admin');
+  r.post('/admin/studio/posts', async ({ body }) => writePosts(Math.max(1, Math.min(5, L.num(body.count, 1))), L.str(body.idea, 300)), 'admin');
+  r.post('/admin/studio/posts/:id/retry', async ({ params }) => { const p = await store.update(OFFICE, 'posts', params.id, { status: 'queued_render', tries: 0, error: null, jobs: [] }); if (!p) throw L.notFound(); return p; }, 'admin');
+  r.get('/admin/media/:id', async ({ params }) => { const m = await getMedia(params.id); if (!m) throw L.notFound('media not found'); return { __raw: true, body: m.buf, headers: { 'content-type': m.mime } }; }, 'admin');
+  // Signed, expiring links so Meta/TikTok can pull the video. Nothing else is public.
+  r.get('/public/media/:id', async ({ params, query }) => {
+    const e = +query.e; const want = crypto.createHmac('sha256', signKey()).update(`media:${params.id}:${e}`).digest('hex').slice(0, 32);
+    if (!e || e < Date.parse(ctx.now()) / 1000 || !L.eq(want, String(query.s || ''))) throw new L.HttpError(403, 'link expired or invalid');
+    const m = await getMedia(params.id); if (!m) throw L.notFound();
+    return { __raw: true, body: m.buf, headers: { 'content-type': m.mime } };
+  }, 'public');
+
+  return { createPosts, renderQueue, writePosts, chunks, settings };
+};

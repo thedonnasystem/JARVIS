@@ -42,7 +42,7 @@ http.createServer((req, res) => {
   if (path === '/api' || path.startsWith('/api/')) {
     let raw = '', size = 0;
     req.setEncoding('utf8');
-    req.on('data', d => { size += d.length; if (size > 1e6) { res.writeHead(413); res.end('too large'); req.destroy(); } else raw += d; });
+    req.on('data', d => { size += d.length; if (size > (path.startsWith('/api/admin/') ? 16e6 : 1e6)) { res.writeHead(413); res.end('too large'); req.destroy(); } else raw += d; });
     return req.on('end', () => { if (!res.writableEnded) api.handle(req, res, raw); });
   }
   // Client business app: public page, every bit of data behind the business's own access code.

@@ -42,7 +42,7 @@ pre{white-space:pre-wrap;margin:0;font:inherit}a{color:var(--gold)}
 </header>
 <main id="view"><div class="card mute">Loading…</div></main>
 <script>
-const TABS=[['today','Today'],['approve','Approve'],['prospects','Prospects'],['clients','Clients'],['donna','Donna']];
+const TABS=[['today','Today'],['approve','Approve'],['prospects','Prospects'],['content','Content'],['clients','Clients'],['donna','Donna']];
 let tab=(location.hash||'#today').slice(1);if(!TABS.some(t=>t[0]===tab))tab='today';
 const $=s=>document.querySelector(s);const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const money=c=>'$'+((c||0)/100).toLocaleString('en-CA',{minimumFractionDigits:0,maximumFractionDigits:2});
@@ -85,11 +85,11 @@ VIEWS.approve=async()=>{
   (list.length?list.map(a=>`<div class="card" id="a_${a.id}">
     <div class="row"><span class="tag gold">${esc(a.label)}</span>${a.status!=='pending'?`<span class="tag bad">${esc(a.status.replace('_',' '))}</span>`:''}<span class="sp"></span><span class="mute small">${when(a.created_at)}</span></div>
     ${a.error?`<div class="small" style="color:var(--bad);margin-top:6px">${esc(a.error)}</div>`:''}
-    <label>To</label><div>${esc(a.to||'')}</div>
-    <label>Subject</label><input id="s_${a.id}" value="${esc(a.subject)}">
-    <label>Email</label><textarea id="b_${a.id}">${esc(a.body)}</textarea>
+    ${a.kind==='content_post'&&a.meta&&a.meta.media_id?`<video src="/api/admin/media/${esc(a.meta.media_id)}" controls playsinline style="width:100%;max-height:60vh;border-radius:12px;margin-top:8px;background:#000"></video><label>Caption</label>`:`<label>To</label><div>${esc(a.to||'')}</div>`}
+    <label>${a.kind==='content_post'?'Hook':'Subject'}</label><input id="s_${a.id}" value="${esc(a.subject)}">
+    <label>${a.kind==='content_post'?'Caption + hashtags':'Email'}</label><textarea id="b_${a.id}">${esc(a.body)}</textarea>
     <label>Why (optional, Donna remembers)</label><input id="f_${a.id}" placeholder="e.g. too long, mention their reviews">
-    <div class="row" style="margin-top:10px"><button class="b gold" onclick="decide('${a.id}',true)">Approve &amp; send</button><button class="b red" onclick="decide('${a.id}',false)">Reject</button></div></div>`).join(''):'<div class="card mute">Nothing waiting. Donna will put new drafts here.</div>');
+    <div class="row" style="margin-top:10px"><button class="b gold" onclick="decide('${a.id}',true)">${a.kind==='content_post'?'Approve &amp; post':'Approve &amp; send'}</button><button class="b red" onclick="decide('${a.id}',false)">Reject</button></div></div>`).join(''):'<div class="card mute">Nothing waiting. Donna will put new drafts here.</div>');
 };
 async function decide(id,approve){const r=await act(()=>api('POST',`/admin/office/approvals/${id}/decide`,{approve,subject:$('#s_'+id).value,body:$('#b_'+id).value,feedback:$('#f_'+id).value}));if(r&&r.send&&!r.send.ok)toast(r.send.error);else if(r)toast(approve?'Sent':'Rejected')}
 
@@ -107,6 +107,35 @@ VIEWS.prospects=async()=>{
   <h2>Add a prospect yourself</h2><div class="card"><div class="grid2"><div><label>Business</label><input id="np_c"></div><div><label>Owner name</label><input id="np_n"></div><div><label>Email</label><input id="np_e"></div><div><label>Phone</label><input id="np_p"></div><div><label>Website</label><input id="np_w"></div><div><label>Niche</label><input id="np_i"></div></div>
   <div style="margin-top:10px"><button class="b gold" onclick="act(()=>api('POST','/admin/office/prospects',{company:$('#np_c').value,name:$('#np_n').value,email:$('#np_e').value,phone:$('#np_p').value,website:$('#np_w').value,niche:$('#np_i').value}),'Added')">Add</button></div></div>`;
 };
+
+VIEWS.content=async()=>{
+  const [s,posts,voices]=await Promise.all([api('GET','/admin/studio'),api('GET','/admin/studio/posts'),api('GET','/admin/studio/voices')]);
+  const P={instagram:'Instagram Reels',facebook:'Facebook',youtube:'YouTube Shorts',tiktok:'TikTok'};
+  const ok=(b,yes,no)=>`<span class="tag ${b?'ok':'bad'}">${b?yes:no}</span>`;
+  $('#view').innerHTML=`<h2>Studio status</h2><div class="card">
+    <div class="check">${ok(!!s.persona.image_media_id,'set','needed')}<div class="sp">Donna's character image</div></div>
+    <div class="check">${ok(s.voice_ready,s.persona.voice.provider==='elevenlabs'?'ElevenLabs voice':'free voice','connect ElevenLabs')}<div class="sp">Her voice</div></div>
+    <div class="check">${ok(s.worker.connected&&s.worker.up,'online',s.worker.connected?'offline':'not connected')}<div class="sp">Free video studio (GPU worker)<div class="mute small">${s.worker.connected?'':'Start the free Kaggle worker; then add COMFYUI_SELFHOST_URL + TOKEN on Railway'}</div></div></div>
+    ${Object.entries(P).map(([k,l])=>`<div class="check">${ok(s.platforms[k],'connected','not connected')}<div class="sp">${l}</div></div>`).join('')}
+    <div class="mute small" style="margin-top:6px">Queue: ${s.counts.queued_render} to render · ${s.counts.rendering} rendering · ${s.counts.waiting_approval} waiting for you · ${s.counts.published} posted · ${s.counts.failed} failed</div></div>
+  <h2>Donna's look</h2><div class="card"><div class="row">${s.persona.image_media_id?`<img src="/api/admin/media/${esc(s.persona.image_media_id)}" style="width:84px;height:84px;object-fit:cover;border-radius:12px">`:''}<div class="sp"><label>Upload her character image</label><input type="file" accept="image/png,image/jpeg,image/webp" onchange="upImg(this)"></div></div>
+    <label>How she looks (helps the video model)</label><textarea id="ps_l" style="min-height:60px">${esc(s.persona.look)}</textarea></div>
+  <h2>Her voice</h2><div class="card"><div class="mute small">Now: ${esc(s.persona.voice.provider)} ${esc(s.persona.voice.voice_id||'')}</div>
+    <label>Describe the voice you want (optional)</label><input id="vd" placeholder="confident, warm, polished woman, early 30s, North American">
+    <div class="row" style="margin-top:8px"><button class="b gold" onclick="act(()=>api('POST','/admin/studio/voices/design',{description:$('#vd').value}),'3 voice options ready below')">Make 3 voice options</button><button class="b sm" onclick="act(()=>api('POST','/admin/studio/voices/choose',{kokoro:'af_heart'}),'Using the free voice')">Use free voice</button></div>
+    ${voices.slice(0,6).map(v=>`<div class="check"><audio controls src="/api/admin/media/${esc(v.media_id)}" style="height:34px;max-width:60%"></audio><span class="sp"></span><button class="b sm gold" onclick="act(()=>api('POST','/admin/studio/voices/choose',{option_id:'${v.id}'}),'Voice chosen')">Use this one</button></div>`).join('')}</div>
+  <h2>What she posts</h2><div class="card"><div class="grid2"><div><label>Videos per day</label><input id="cs_n" value="${s.content.posts_per_day}"></div><div><label>Seconds per video</label><input id="cs_s" value="${s.content.seconds}"></div></div>
+    <label>Platforms</label>${Object.entries(P).map(([k,l])=>`<label style="display:inline-flex;gap:6px;align-items:center;margin-right:12px;color:var(--fg)"><input type="checkbox" class="cs_p" value="${k}" style="width:auto" ${s.content.platforms.includes(k)?'checked':''}>${l}</label>`).join('')}
+    <label>Content pillars (one per line)</label><textarea id="cs_pl" style="min-height:90px">${esc(s.content.pillars.join('\n'))}</textarea>
+    <label>Tone</label><input id="cs_t" value="${esc(s.content.tone)}">
+    <div style="margin-top:10px"><button class="b gold" onclick="saveStudio()">Save</button></div></div>
+  <h2>Make one now</h2><div class="card"><div class="row"><input id="idea" class="sp" placeholder="Idea (optional): e.g. what happens to a missed call at 9pm"><button class="b gold" onclick="act(()=>api('POST','/admin/studio/posts',{idea:$('#idea').value}),'Script written, rendering next')">Write it</button></div></div>
+  <h2>Videos (${posts.length})</h2>${posts.map(p=>`<div class="card"><div class="row"><b class="sp">${esc(p.hook)}</b><span class="tag ${p.status==='published'?'ok':p.status==='failed'?'bad':'gold'}">${esc(p.status.replace('_',' '))}</span></div>
+    <div class="small" style="margin-top:4px">${esc(p.script)}</div>${p.media_id?`<video src="/api/admin/media/${esc(p.media_id)}" controls playsinline style="width:100%;max-height:50vh;border-radius:12px;margin-top:8px;background:#000"></video>`:''}
+    ${p.error?`<div class="small" style="color:var(--bad)">${esc(p.error)}</div>`:''}${p.published?`<div class="mute small">Posted: ${esc(Object.keys(p.published).join(', '))}</div>`:''}${p.status==='failed'?`<button class="b sm" onclick="act(()=>api('POST','/admin/studio/posts/${p.id}/retry'),'Will render again')">Try again</button>`:''}</div>`).join('')||'<div class="card mute">No videos yet.</div>'}`;
+};
+async function upImg(inp){const f=inp.files[0];if(!f)return;if(f.size>12e6)return toast('Image too big (12 MB max)');const b64=await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(f)});act(()=>api('POST','/admin/studio/persona/image',{data_base64:b64,mime:f.type}),'Character image saved')}
+function saveStudio(){act(()=>api('PATCH','/admin/studio/settings',{content:{posts_per_day:+$('#cs_n').value,seconds:+$('#cs_s').value,platforms:[...document.querySelectorAll('.cs_p:checked')].map(x=>x.value),pillars:$('#cs_pl').value.split('\n').map(x=>x.trim()).filter(Boolean),tone:$('#cs_t').value},persona:{look:$('#ps_l').value}}),'Saved')}
 
 let openClient='';
 VIEWS.clients=async()=>{
@@ -130,7 +159,7 @@ VIEWS.clients=async()=>{
 
 VIEWS.donna=async()=>{
   const [o,st,chat,brain,trust]=await Promise.all([api('GET','/admin/office'),api('GET','/admin/office/settings'),api('GET','/admin/office/chat'),api('GET','/admin/office/brain'),api('GET','/admin/office/trust')]);
-  const AG={scout:'Finds prospects',qualifier:'Checks their websites',writer:'Writes emails + follow-ups',onboarding:'Sets up new clients',manager:'Client reports + health',billing:'Payment reminders',briefing:'Your morning brief'};
+  const AG={scout:'Finds prospects',qualifier:'Checks their websites',writer:'Writes emails + follow-ups',onboarding:'Sets up new clients',manager:'Client reports + health',billing:'Payment reminders',briefing:'Your morning brief',creator:'Writes her videos',renderer:'Renders + queues videos'};
   $('#view').innerHTML=`<h2>Talk to Donna</h2><div class="card"><div class="chat" id="chat">${chat.map(m=>`<div class="msg ${m.role==='owner'?'o':'d'}">${esc(m.text)}</div>`).join('')||'<div class="mute small">Ask anything, or start with "rule:" / "remember:" to teach her.</div>'}</div>
     <div class="row" style="margin-top:8px"><input id="cm" class="sp" placeholder='e.g. "rule: never email on weekends"' onkeydown="if(event.key==='Enter')say()"><button class="b gold" onclick="say()">Send</button></div></div>
   <h2>Her team</h2>${Object.entries(AG).map(([k,l])=>`<div class="card"><div class="row"><input type="checkbox" style="width:auto" ${o.agents[k].on?'checked':''} onchange="act(()=>api('PATCH','/admin/office/settings',{agents:{${k}:this.checked}}),'Saved')"><div class="sp"><b>${l}</b><div class="mute small">last run ${when(o.agents[k].last_run)}</div></div><button class="b sm" onclick="act(async()=>{const r=await api('POST','/admin/office/run/${k}');toast(JSON.stringify(r).slice(0,140))})">Run now</button></div></div>`).join('')}

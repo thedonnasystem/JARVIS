@@ -16,8 +16,8 @@
 module.exports = (r, ctx) => {
   const { store, L, S } = ctx;
   const OFFICE = 'donna';
-  const AGENTS = ['scout', 'qualifier', 'writer', 'onboarding', 'manager', 'billing', 'briefing'];
-  const KINDS = { outreach_email: 'First email to a prospect', followup_email: 'Follow-up to a prospect', offer_email: 'Offer to a prospect', client_welcome: 'Welcome + app access for a new client', client_report: 'Weekly report to a client', payment_reminder: 'Payment reminder to a client' };
+  const AGENTS = ['scout', 'qualifier', 'writer', 'onboarding', 'manager', 'billing', 'briefing', 'creator', 'renderer'];
+  const KINDS = { outreach_email: 'First email to a prospect', followup_email: 'Follow-up to a prospect', offer_email: 'Offer to a prospect', client_welcome: 'Welcome + app access for a new client', client_report: 'Weekly report to a client', payment_reminder: 'Payment reminder to a client', content_post: 'Social post (Donna video + caption)' };
   const AUTO_STREAK = 20, AUTO_RATE = 0.9;
   let seqN = 0; const seq = () => String(Date.now() * 1000 + (seqN++ % 1000)).padStart(17, '0');
 
@@ -98,6 +98,9 @@ module.exports = (r, ctx) => {
     return a;
   }
   ctx.officeQueue = queue;
+  ctx.officeThink = (...a) => think(...a);
+  ctx.officeRecall = async (topic, n) => brainText(await recall(topic, n));
+  ctx.officeSettings = () => settings();
 
   function unsubLink(contactId) {
     const key = L.appKey(ctx.env) || Buffer.from(String(ctx.env.DONNA_ADMIN_TOKEN || 'donna'));
@@ -107,6 +110,13 @@ module.exports = (r, ctx) => {
   function unsubOk(contactId, sig) { const want = new URL(unsubLink(contactId)).searchParams.get('s'); return L.eq(want, String(sig || '')); }
 
   async function send(a, auto = false) {
+    if (a.kind === 'content_post') {
+      const res = await ctx.publishContent(a);
+      if (!res.ok) return fail(a, res.error, res.not_connected ? 'approved_waiting' : 'failed');
+      await store.update(OFFICE, 'approvals', a.id, { status: auto ? 'auto_sent' : 'sent', sent_at: ctx.now(), sent_day: today(), published: res.published, error: res.partial || null });
+      await ctx.event(OFFICE, 'office.content_published', { approval_id: a.id, auto, published: res.published });
+      return { ok: true };
+    }
     const st = await settings();
     const marketing = ['outreach_email', 'followup_email', 'offer_email'].includes(a.kind);
     if (marketing && !st.sender.address) return fail(a, 'Mailing address missing: set the P.O. box in Donna > Settings (required by law on these emails).');
@@ -350,7 +360,9 @@ module.exports = (r, ctx) => {
     return { brief: brief.text };
   };
 
-  const CADENCE_MIN = { scout: 24 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
+  RUN.creator = async () => (ctx.mod.studio ? ctx.mod.studio.createPosts() : { skipped: 'studio not loaded' });
+  RUN.renderer = async () => (ctx.mod.studio ? ctx.mod.studio.renderQueue() : { skipped: 'studio not loaded' });
+  const CADENCE_MIN = { creator: 24 * 60, renderer: 10, scout: 24 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
   async function runAgent(name, force = false) {
     if (!RUN[name]) throw L.notFound('no such agent');
     const st = await settings(); if (!force && !st.agents[name]) return { skipped: 'agent switched off' };

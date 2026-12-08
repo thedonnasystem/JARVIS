@@ -1,0 +1,135 @@
+'use strict';
+// Content studio end to end with a fake GPU worker and fake social platforms:
+// character image -> scripts -> voice -> render chunks -> join -> owner approval with video -> post everywhere (AI-labelled).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { createApi } = require('../api');
+const { MemoryStore } = require('../api/store');
+
+const ADMIN = 'adm';
+const CHUNK = fs.readFileSync(path.join(__dirname, 'fixtures', 'chunk.mp4'));
+const WAV = fs.readFileSync(path.join(__dirname, 'fixtures', 'voice.wav'));
+const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), crypto.randomBytes(3000)]);
+
+function world() {
+  const calls = []; let pid = 0;
+  const reply = (body, status = 200, bin) => ({ ok: status < 400, status, text: async () => (bin ? '' : JSON.stringify(body)), json: async () => body, arrayBuffer: async () => bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length) });
+  const fetchImpl = async (url, opt = {}) => {
+    url = String(url); calls.push({ url, opt });
+    if (url.includes('api.anthropic.com')) {
+      const n = (JSON.parse(opt.body).messages[0].content.match(/Write (\d+) video/) || [0, 1])[1];
+      return reply({ content: [{ type: 'text', text: JSON.stringify(Array.from({ length: +n }, (_, i) => ({ pillar: 'missed calls', hook: `Your phone rang at 9pm ${i}`, script: 'Your phone rang at nine. Nobody answered. That customer called your competitor instead, and they booked. I answer every call, day or night, so you never lose that job again. Follow for more.', caption: 'Missed calls are missed money.', hashtags: ['smallbusiness', '#ai'], scene: 'office desk' }))) }], usage: { input_tokens: 500, output_tokens: 300 } });
+    }
+    if (url.startsWith('https://worker.test')) {
+      if (url.endsWith('/fz/health')) return reply({ ok: true });
+      if (url.endsWith('/upload/image')) return reply({ name: 'up_' + calls.length });
+      if (url.endsWith('/fz/tts')) return reply(null, 200, WAV);
+      if (url.endsWith('/prompt')) { const g = JSON.parse(opt.body).prompt; assert.equal(g['11'].inputs.width, 480); assert.ok(g['11'].inputs.length <= 77); return reply({ prompt_id: 'p' + (++pid) }); }
+      if (url.includes('/history/')) { const id = url.split('/history/')[1]; return reply({ [id]: { status: { status_str: 'success' }, outputs: { 15: { videos: [{ filename: id + '.mp4', subfolder: 'video', type: 'output' }] } } } }); }
+      if (url.includes('/view?')) return reply(null, 200, CHUNK);
+    }
+    if (url.includes('graph.facebook.com') && url.includes('/videos')) return reply({ id: 'fbvid1' });
+    if (url.includes('graph.facebook.com') && url.endsWith('/media')) return reply({ id: 'igc1' });
+    if (url.includes('graph.facebook.com') && url.includes('status_code')) return reply({ status_code: 'FINISHED' });
+    if (url.includes('graph.facebook.com') && url.includes('media_publish')) return reply({ id: 'ig1' });
+    if (url.includes('oauth2.googleapis.com')) return reply({ access_token: 'ya29' });
+    if (url.includes('googleapis.com/upload/youtube')) return reply({ id: 'yt1' });
+    if (url.includes('open.tiktokapis.com')) return reply({ data: { publish_id: 'tt1' } });
+    if (url.includes('api.elevenlabs.io/v1/text-to-voice/design')) return reply({ previews: [1, 2, 3].map(i => ({ generated_voice_id: 'gv' + i, audio_base_64: WAV.toString('base64') })) });
+    if (url.includes('api.elevenlabs.io/v1/text-to-voice')) return reply({ voice_id: 'voice_donna' });
+    if (url.includes('api.elevenlabs.io/v1/text-to-speech')) return reply({ audio_base64: WAV.toString('base64'), alignment: { character_end_times_seconds: [0.5, 3.9] } });
+    return reply({ error: 'unexpected ' + url }, 500);
+  };
+  return { calls, fetchImpl };
+}
+
+async function boot(env = {}) {
+  let now = '2026-12-08T15:00:00.000Z';
+  const w = world();
+  const api = createApi({ store: new MemoryStore(), fetchImpl: w.fetchImpl, clock: () => now,
+    env: { NODE_ENV: 'test', DONNA_ADMIN_TOKEN: ADMIN, DONNA_APP_KEY: crypto.randomBytes(32).toString('base64'), ANTHROPIC_API_KEY: 'sk', PUBLIC_URL: 'https://hq.test',
+      COMFYUI_SELFHOST_URL: 'https://worker.test', COMFYUI_SELFHOST_TOKEN: 'wt', ...env } });
+  await api.ctx.ensureDonna();
+  const server = http.createServer((req, res) => { let raw = ''; req.on('data', d => (raw += d)); req.on('end', () => api.handle(req, res, raw)); });
+  await new Promise(r => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const call = async (m, p, b, auth = true) => { const r = await fetch(base + p, { method: m, headers: { ...(b ? { 'content-type': 'application/json' } : {}), ...(auth ? { authorization: 'Bearer ' + ADMIN } : {}) }, body: b ? JSON.stringify(b) : undefined }); const buf = Buffer.from(await r.arrayBuffer()); let j; try { j = JSON.parse(buf.toString()); } catch { j = buf; } return { status: r.status, body: j, type: r.headers.get('content-type') }; };
+  return { api, w, call, setNow: v => (now = v), close: () => new Promise(r => server.close(r)) };
+}
+
+test('chunking keeps each piece short enough for one render', () => {
+  const mod = require('../api/modules/studio');
+  const fake = { get() {}, post() {}, patch() {}, put() {}, del() {} };
+  const s = mod(fake, { store: new MemoryStore(), L: require('../api/lib'), integrations: { fetch: () => {} } });
+  const parts = s.chunks('One two three. This is a much longer sentence, with a comma in it, that goes on and on for quite a while longer than twelve words.');
+  assert.ok(parts.length >= 3);
+  for (const p of parts) assert.ok(p.split(' ').length <= 12, p);
+});
+
+test('full content flow: image -> script -> render -> join -> approve -> posted everywhere with AI labels', async () => {
+  const t = await boot({ META_APP_SECRET: 'x' });
+  try {
+    assert.match((await t.call('POST', '/admin/office/run/creator')).body.skipped, /character image/);
+    const up = await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
+    assert.ok(up.body.image_media_id);
+    const img = await t.call('GET', '/admin/media/' + up.body.image_media_id);
+    assert.equal(img.type, 'image/png'); assert.equal(img.body.length, PNG.length);
+    const made = (await t.call('POST', '/admin/office/run/creator')).body;
+    assert.equal(made.written, 2);
+    assert.match((await t.call('POST', '/admin/office/run/creator')).body.skipped, /already written/);
+    const writerPrompt = JSON.parse(t.w.calls.find(c => c.url.includes('anthropic')).opt.body);
+    assert.match(writerPrompt.system, /never pretend to be a human/);
+    await t.call('POST', '/admin/office/run/renderer');                       // voice + submit
+    let posts = (await t.call('GET', '/admin/studio/posts')).body;
+    assert.ok(posts.every(p => p.status === 'rendering' && p.jobs.length >= 3));
+    await t.call('POST', '/admin/office/run/renderer');                       // poll + join + queue for approval
+    posts = (await t.call('GET', '/admin/studio/posts')).body;
+    assert.ok(posts.every(p => p.status === 'waiting_approval' && p.media_id));
+    const vid = await t.call('GET', '/admin/media/' + posts[0].media_id);
+    assert.equal(vid.type, 'video/mp4'); assert.ok(vid.body.length > CHUNK.length, 'chunks were joined');
+    const [a] = (await t.call('GET', '/admin/office/approvals?status=pending')).body;
+    assert.equal(a.kind, 'content_post'); assert.match(a.body, /#smallbusiness #ai/);
+    // nothing connected -> waits, nothing posted
+    const d0 = (await t.call('POST', `/admin/office/approvals/${a.id}/decide`, { approve: true })).body;
+    assert.equal(d0.status, 'approved_waiting'); assert.match(d0.error, /No social accounts/);
+    await t.call('PUT', '/b/donna/integrations/meta', { config: { page_id: '111', ig_user_id: '222' }, secrets: { page_token: 'pt' } });
+    await t.call('PUT', '/b/donna/integrations/youtube', { config: { client_id: 'cid' }, secrets: { client_secret: 'cs', refresh_token: 'rt' } });
+    await t.call('PUT', '/b/donna/integrations/tiktok', { secrets: { access_token: 'tk' } });
+    const d1 = (await t.call('POST', `/admin/office/approvals/${a.id}/decide`, { approve: true, body: 'Edited caption #ai' })).body;
+    assert.equal(d1.status, 'sent');
+    const post = (await t.call('GET', '/admin/studio/posts')).body.find(p => p.id === a.meta.post_id);
+    assert.deepEqual(post.published, { instagram: 'ig1', facebook: 'fbvid1', youtube: 'yt1', tiktok: 'tt1' });
+    const tt = JSON.parse(t.w.calls.find(c => c.url.includes('tiktokapis')).opt.body);
+    assert.equal(tt.post_info.is_aigc, true); assert.equal(tt.post_info.title, 'Edited caption #ai');
+    const yt = t.w.calls.find(c => c.url.includes('upload/youtube')).opt.body.toString();
+    assert.match(yt, /"containsSyntheticMedia":true/);
+    // the signed link Meta/TikTok pull from works, and only while valid
+    const videoUrl = new URLSearchParams(t.w.calls.find(c => c.url.includes('/videos')).opt.body).get('file_url');
+    const rel = videoUrl.replace('https://hq.test/api', '');
+    assert.equal((await t.call('GET', rel, undefined, false)).type, 'video/mp4');
+    assert.equal((await t.call('GET', rel.replace(/s=[0-9a-f]+/, 's=' + '0'.repeat(32)), undefined, false)).status, 403);
+    t.setNow('2026-12-09T15:00:00.000Z');
+    assert.equal((await t.call('GET', rel, undefined, false)).status, 403, 'expired');
+  } finally { await t.close(); }
+});
+
+test('voice options from ElevenLabs, owner picks one, renders use it', async () => {
+  const t = await boot({ ELEVENLABS_API_KEY: 'xi' });
+  try {
+    const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
+    assert.equal(opts.length, 3);
+    const s = (await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[1].id })).body;
+    assert.deepEqual(s.persona.voice, { provider: 'elevenlabs', voice_id: 'voice_donna' });
+    await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
+    await t.call('POST', '/admin/studio/posts', { idea: 'after-hours calls' });
+    await t.call('POST', '/admin/office/run/renderer');
+    assert.ok(t.w.calls.some(c => c.url.includes('text-to-speech/voice_donna/with-timestamps')));
+    assert.ok(!t.w.calls.some(c => c.url.endsWith('/fz/tts')), 'paid voice used, not the free one');
+    const st = (await t.call('GET', '/admin/studio')).body;
+    assert.equal(st.worker.up, true); assert.equal(st.voice_ready, true);
+  } finally { await t.close(); }
+});
