@@ -28,9 +28,11 @@ const email = v => { const s = str(v, 200); return s && /^[^\s@]+@[^\s@]+\.[^\s@
 // Integration keys (a client's Setmore token, Twilio auth token...) are sealed with DONNA_APP_KEY (32 bytes, base64).
 // Without that key the app refuses to store secrets rather than storing them readable.
 function appKey(env = process.env) {
-  const raw = env.DONNA_APP_KEY; if (!raw) return null;
+  const raw = String(env.DONNA_APP_KEY || '').trim(); if (!raw) return null;
   const k = Buffer.from(raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-  return k.length === 32 ? k : null;
+  if (k.length === 32 && /^[A-Za-z0-9+/_=-]{43,44}$/.test(raw)) return k;
+  // any long random string works too (e.g. Railway's ${{secret(48)}}): stretched to 32 bytes
+  return raw.length >= 32 ? crypto.createHash('sha256').update('donna-app-key:' + raw).digest() : null;
 }
 function seal(key, aad, value) {
   const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv); c.setAAD(Buffer.from(aad));
