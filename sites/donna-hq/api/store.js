@@ -2,7 +2,7 @@
 // Record store for the Donna App. Every record belongs to one business (tenant) and one collection.
 // Two backends with the same interface:
 //   MemoryStore   - in-process, optionally saved to a JSON file (demo mode, tests, no database needed)
-//   SupabaseStore - one table, donna_app_records(collection, id, tenant_id, data jsonb, created_at, updated_at), over PostgREST
+//   SupabaseStore - one table, ws_donna_app_records(collection, id, tenant_id, data jsonb, created_at, updated_at), over PostgREST
 // Tenant isolation lives here: every read and write takes a tenant id, and no call can reach across tenants.
 const fs = require('fs');
 const crypto = require('crypto');
@@ -66,9 +66,9 @@ class MemoryStore {
   async tenants() { const s = new Set(); for (const r of this.rows.values()) if (r._t !== SYSTEM) s.add(r._t); return [...s]; }
 }
 
-// PostgREST over Supabase with the service key. Table: donna_app_records (see migrations/donna_app_v1.sql).
+// PostgREST over Supabase with the service key. Table: ws_donna_app_records (see migrations/donna_app_v1.sql).
 class SupabaseStore {
-  constructor(url, key, table = 'donna_app_records', fetchImpl = fetch) {
+  constructor(url, key, table = 'ws_donna_app_records', fetchImpl = fetch) {
     this.base = url.replace(/\/+$/, '') + '/rest/v1/' + table; this.key = key; this.fetch = fetchImpl; this.kind = 'supabase';
   }
   async _req(method, qs, body, prefer) {

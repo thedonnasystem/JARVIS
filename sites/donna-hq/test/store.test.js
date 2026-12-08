@@ -6,7 +6,7 @@ const { SupabaseStore, MemoryStore } = require('../api/store');
 test('SupabaseStore builds tenant-scoped PostgREST queries', async () => {
   const seen = [];
   const fake = async (url, opt) => { seen.push({ url, opt }); const body = opt.method === 'GET' ? [] : [{ id: 'x', tenant_id: 'zo', data: { a: 1 }, created_at: 'c', updated_at: 'u' }]; return { ok: true, status: 200, json: async () => body, text: async () => '' }; };
-  const s = new SupabaseStore('https://p.supabase.co', 'svc', 'donna_app_records', fake);
+  const s = new SupabaseStore('https://p.supabase.co', 'svc', 'ws_donna_app_records', fake);
   const row = await s.insert('zo', 'contacts', { name: 'A' });
   assert.equal(row.a, 1);
   assert.equal(JSON.parse(seen[0].opt.body).tenant_id, 'zo');
