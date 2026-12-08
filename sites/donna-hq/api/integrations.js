@@ -132,21 +132,31 @@ class Integrations {
   }
 
   // ---- email (Resend) -------------------------------------------------------------------------
-  async email(tenant, to, subject, text) {
+  async email(tenant, to, subject, text, opts = {}) {
     const c = await this.connected(tenant, 'resend'); if (!c || !c.from) return { ok: false, not_connected: true };
-    const r = await this._json('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ from: c.from, to: [to], subject, text }) });
+    const r = await this._json('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + c.api_key, 'content-type': 'application/json' },
+      body: JSON.stringify({ from: c.from, to: [to], subject, text, ...(opts.reply_to ? { reply_to: opts.reply_to } : {}), ...(opts.headers ? { headers: opts.headers } : {}) }) });
     return r.ok ? { ok: true, provider_id: r.body.id } : r;
   }
 
   // ---- AI (Anthropic) -------------------------------------------------------------------------
-  async ai(tenant, system, user, maxTokens = 600) {
+  // opts.web: { search: n, fetch: n } turns on Anthropic's server-side web search / page fetch.
+  async ai(tenant, system, user, maxTokens = 600, opts = {}) {
     const c = await this.connected(tenant, 'anthropic'); if (!c) return { ok: false, not_connected: true };
+    const tools = [];
+    if (opts.web && opts.web.search) tools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: opts.web.search });
+    if (opts.web && opts.web.fetch) tools.push({ type: 'web_fetch_20260318', name: 'web_fetch', max_uses: opts.web.fetch, max_content_tokens: 8000 });
     const r = await this._json('https://api.anthropic.com/v1/messages', {
       method: 'POST', headers: { 'x-api-key': c.api_key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: c.model || 'claude-haiku-5-5', max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
+      body: JSON.stringify({ model: opts.model || c.model || 'claude-haiku-5-5', max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }], ...(tools.length ? { tools } : {}) }),
     });
     if (!r.ok) return r;
-    return { ok: true, text: (r.body.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim(), usage: r.body.usage };
+    const u = r.body.usage || {};
+    // estimate in cents: per-million-token prices from env (defaults are Haiku-class), web search per 1000
+    const pin = +(this.env.DONNA_AI_IN_PER_MTOK_CENTS || 100), pout = +(this.env.DONNA_AI_OUT_PER_MTOK_CENTS || 500), psearch = +(this.env.DONNA_AI_SEARCH_PER_K_CENTS || 1000);
+    const searches = ((u.server_tool_use || {}).web_search_requests) || 0;
+    const cost = ((u.input_tokens || 0) * pin + (u.output_tokens || 0) * pout) / 1e6 + searches * psearch / 1000;
+    return { ok: true, text: (r.body.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim(), usage: u, cost_cents: Math.round(cost * 100) / 100, searches };
   }
 }
 

@@ -85,3 +85,26 @@ Retell custom functions are: `check_availability`, `book_appointment`, `send_boo
 - **AI calls** only go to people who contacted the business. There are no cold lists.
 - **Privacy:** deleting a contact erases their notes, messages and timeline.
 - **Billing:** nothing charges a card by itself. Invoices get a Stripe payment link, and Stripe confirms payment. Overdue invoices are flagged, never auto-cancelled.
+
+## Donna office (the part that runs itself), owner only, under /api/admin/office
+- **Agents:**
+  - scout: finds prospects with web search.
+  - qualifier: opens their site, confirms a published email, scores fit.
+  - writer: first email, plus follow-ups 3 and 8 days later, and offers.
+  - onboarding: a prospect moved to Won gets a client app, plan, checklist and a welcome email with an access code.
+  - manager: weekly client reports, health alerts, upsell ideas.
+  - billing: overdue reminders.
+  - briefing: the morning brief.
+  - Each agent runs on its own schedule and can be run on demand: `POST /admin/office/run/<agent>`.
+- **Approvals:** every outside email waits in `/admin/office/approvals`. Decide with `POST /admin/office/approvals/<id>/decide {approve, subject, body, feedback}`.
+  - Edits and reasons become lessons in the brain.
+  - The mailing address and unsubscribe link are added automatically. Sending is refused if no address is set.
+- **Trust:** `/admin/office/trust`. After 20 approvals in a row with no edits, and at least 90% clean over the last 30, Donna asks to send that kind on her own.
+  - Only the owner can switch automatic sending on (`PATCH /admin/office/settings {sending:{mode:'auto',auto_kinds:[...]}}`).
+  - A daily limit applies.
+- **Brain:** `/admin/office/brain` (rules, facts, preferences, lessons). Entries are archived, never deleted.
+  - Chat at `/admin/office/chat`. "rule: ..." or "remember: ..." saves to the brain.
+- **Budget:** a daily AI cap in settings. 0 means no cap. Agents stop at the cap.
+- **Screens:**
+  - `/hq` is Donna HQ, the owner app: Today, Approve, Prospects, Clients, Donna. The earlier screen is at `/hq/classic`.
+  - `/app` is each client's own app, opened with their access code.

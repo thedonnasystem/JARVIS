@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0b0b0c">
+<title>Donna HQ</title>
+<style>
+:root{--bg:#0b0b0c;--card:#151416;--line:#2a2629;--fg:#f3eee6;--mute:#a59d93;--gold:#d4af6a;--maroon:#7a1f2b;--ok:#5fb37c;--bad:#e06b6b;--r:14px}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:linear-gradient(180deg,#0b0b0c 70%,#0b0b0ccc);padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left))}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.3px}.brand b{color:var(--gold)}
+.dot{width:28px;height:28px;border-radius:50%;background:radial-gradient(circle at 35% 35%,var(--gold),var(--maroon));}
+nav{display:flex;gap:6px;overflow-x:auto;margin-top:10px;scrollbar-width:none}nav::-webkit-scrollbar{display:none}
+nav button{flex:0 0 auto;border:1px solid var(--line);background:var(--card);color:var(--mute);padding:8px 14px;border-radius:999px;font:inherit}
+nav button.on{background:var(--maroon);color:#fff;border-color:var(--maroon)}
+nav .n{display:inline-block;min-width:18px;padding:0 5px;margin-left:6px;border-radius:9px;background:var(--gold);color:#111;font-size:12px;font-weight:700}
+main{padding:8px max(16px,env(safe-area-inset-right)) 90px max(16px,env(safe-area-inset-left));max-width:820px;margin:0 auto}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--gold);margin:22px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin:8px 0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}.kpi .v{font-size:24px;font-weight:700}.kpi .l{color:var(--mute);font-size:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sp{flex:1}.mute{color:var(--mute);font-size:13px}.small{font-size:12px}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--mute)}
+.tag.ok{color:var(--ok);border-color:#2f5a3e}.tag.bad{color:var(--bad);border-color:#5a2f2f}.tag.gold{color:var(--gold);border-color:#5a4a2a}
+button.b,.b{border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer;background:#2a2629;color:var(--fg)}
+.b.gold{background:var(--gold);color:#1a1410}.b.red{background:#3a1c20;color:#ffb3b3}.b.sm{padding:6px 10px;font-size:13px}
+input,textarea,select{width:100%;background:#0f0e10;border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:9px 10px;font:inherit}
+textarea{min-height:120px;resize:vertical}label{display:block;font-size:12px;color:var(--mute);margin:8px 0 4px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}@media(max-width:520px){.grid2{grid-template-columns:1fr}}
+.chat{display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow:auto}.msg{padding:8px 11px;border-radius:12px;max-width:85%;white-space:pre-wrap}
+.msg.o{align-self:flex-end;background:var(--maroon)}.msg.d{align-self:flex-start;background:#221f22}
+.toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#222;border:1px solid var(--line);padding:10px 14px;border-radius:12px;z-index:9;max-width:90vw}
+.check{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line)}.check:last-child{border:0}
+pre{white-space:pre-wrap;margin:0;font:inherit}a{color:var(--gold)}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="dot"></div><div>Donna <b>HQ</b></div><div class="sp"></div><span id="spend" class="tag"></span></div>
+  <nav id="tabs"></nav>
+</header>
+<main id="view"><div class="card mute">Loading…</div></main>
+<script>
+const TABS=[['today','Today'],['approve','Approve'],['prospects','Prospects'],['clients','Clients'],['donna','Donna']];
+let tab=(location.hash||'#today').slice(1);if(!TABS.some(t=>t[0]===tab))tab='today';
+const $=s=>document.querySelector(s);const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money=c=>'$'+((c||0)/100).toLocaleString('en-CA',{minimumFractionDigits:0,maximumFractionDigits:2});
+const when=s=>s?new Date(s).toLocaleString('en-CA',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'never';
+async function api(m,p,b){const r=await fetch('/api'+p,{method:m,headers:b?{'content-type':'application/json'}:{},body:b?JSON.stringify(b):undefined,credentials:'same-origin'});const t=await r.text();let j;try{j=JSON.parse(t)}catch{j=t}if(r.status===401){location.href='/hq';throw new Error('signed out')}if(!r.ok)throw new Error((j&&j.error)||('error '+r.status));return j}
+function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),3200)}
+async function act(fn,msg){try{const r=await fn();if(msg)toast(msg);await render();return r}catch(e){toast(e.message)}}
+let counts={approve:0};
+function drawTabs(){$('#tabs').innerHTML=TABS.map(([k,l])=>`<button class="${k===tab?'on':''}" onclick="go('${k}')">${l}${k==='approve'&&counts.approve?`<span class="n">${counts.approve}</span>`:''}</button>`).join('')}
+function go(k){tab=k;location.hash=k;render()}
+window.addEventListener('hashchange',()=>{const k=location.hash.slice(1);if(k!==tab&&TABS.some(t=>t[0]===k)){tab=k;render()}});
+
+async function render(){drawTabs();try{await VIEWS[tab]()}catch(e){$('#view').innerHTML=`<div class="card">Couldn't load: ${esc(e.message)}</div>`}drawTabs()}
+const VIEWS={};
+
+VIEWS.today=async()=>{
+  const [o,hq,inbox]=await Promise.all([api('GET','/admin/office'),api('GET','/admin/hq'),api('GET','/admin/office/inbox')]);
+  counts.approve=o.approvals_waiting;$('#spend').textContent=`AI today ${money(o.spent_today_cents)} / ${o.budget_cents?money(o.budget_cents):'no cap'}`;
+  const ready=[['ai','Donna\'s AI key connected','Railway: ANTHROPIC_API_KEY'],['email','Email sending connected','Railway: RESEND_API_KEY + MAIL_FROM'],['address','Mailing address (P.O. box) set','Donna tab > Settings'],['targets','Target niches set','Donna tab > Settings']];
+  $('#view').innerHTML=`
+  ${o.brief?`<h2>Morning brief</h2><div class="card"><pre>${esc(o.brief.text)}</pre><div class="mute small">${when(o.brief.created_at)}</div></div>`:''}
+  <h2>Money</h2><div class="kpis">
+    <div class="card kpi"><div class="v">${money(hq.mrr_cents)}</div><div class="l">this month from clients</div></div>
+    <div class="card kpi"><div class="v">${hq.paying} / ${hq.businesses-1>0?hq.businesses-1:0}</div><div class="l">clients paying</div></div>
+    <div class="card kpi"><div class="v">${money(hq.open_invoices_cents)}</div><div class="l">invoices open</div></div>
+    <div class="card kpi"><div class="v">${o.approvals_waiting}</div><div class="l">emails waiting for you</div></div></div>
+  <h2>Pipeline</h2><div class="kpis">
+    <div class="card kpi"><div class="v">${o.prospects.total}</div><div class="l">prospects</div></div>
+    <div class="card kpi"><div class="v">${o.prospects.contacted}</div><div class="l">contacted</div></div>
+    <div class="card kpi"><div class="v">${o.prospects.replied}</div><div class="l">replied</div></div>
+    <div class="card kpi"><div class="v">${o.prospects.won}</div><div class="l">won</div></div></div>
+  ${ready.some(([k])=>!o.ready[k])?`<h2>To switch Donna fully on</h2><div class="card">${ready.map(([k,l,h])=>`<div class="check"><span class="tag ${o.ready[k]?'ok':'bad'}">${o.ready[k]?'done':'needed'}</span><div class="sp">${l}${o.ready[k]?'':`<div class="mute small">${h}</div>`}</div></div>`).join('')}</div>`:''}
+  <h2>Needs a look (${inbox.length})</h2>${inbox.length?inbox.map(i=>`<div class="card"><div class="row"><span class="tag gold">${esc(i.kind.replace('_',' '))}</span><b class="sp">${esc(i.title)}</b><button class="b sm" onclick="act(()=>api('PATCH','/admin/office/inbox/${i.id}',{status:'done'}),'Done')">Done</button></div><div class="mute small">${esc(i.detail||'')}</div></div>`).join(''):'<div class="card mute">Nothing right now.</div>'}
+  <h2>Clients needing attention</h2>${hq.clients.filter(c=>c.alerts.length&&c.id!=='donna').map(c=>`<div class="card"><b>${esc(c.name)}</b><div class="mute small">${c.alerts.map(esc).join(' · ')}</div></div>`).join('')||'<div class="card mute">All clear.</div>'}`;
+};
+
+VIEWS.approve=async()=>{
+  const list=await api('GET','/admin/office/approvals?status=pending,approved_waiting,failed');counts.approve=list.filter(a=>a.status==='pending').length;
+  $('#view').innerHTML=`<h2>Emails waiting for your OK (${list.length})</h2><div class="mute small">Edit anything before approving. Your edits and reasons teach Donna. Approving sends it from the Donna email (address + unsubscribe line added automatically).</div>`+
+  (list.length?list.map(a=>`<div class="card" id="a_${a.id}">
+    <div class="row"><span class="tag gold">${esc(a.label)}</span>${a.status!=='pending'?`<span class="tag bad">${esc(a.status.replace('_',' '))}</span>`:''}<span class="sp"></span><span class="mute small">${when(a.created_at)}</span></div>
+    ${a.error?`<div class="small" style="color:var(--bad);margin-top:6px">${esc(a.error)}</div>`:''}
+    <label>To</label><div>${esc(a.to||'')}</div>
+    <label>Subject</label><input id="s_${a.id}" value="${esc(a.subject)}">
+    <label>Email</label><textarea id="b_${a.id}">${esc(a.body)}</textarea>
+    <label>Why (optional, Donna remembers)</label><input id="f_${a.id}" placeholder="e.g. too long, mention their reviews">
+    <div class="row" style="margin-top:10px"><button class="b gold" onclick="decide('${a.id}',true)">Approve &amp; send</button><button class="b red" onclick="decide('${a.id}',false)">Reject</button></div></div>`).join(''):'<div class="card mute">Nothing waiting. Donna will put new drafts here.</div>');
+};
+async function decide(id,approve){const r=await act(()=>api('POST',`/admin/office/approvals/${id}/decide`,{approve,subject:$('#s_'+id).value,body:$('#b_'+id).value,feedback:$('#f_'+id).value}));if(r&&r.send&&!r.send.ok)toast(r.send.error);else if(r)toast(approve?'Sent':'Rejected')}
+
+let pStage='';
+VIEWS.prospects=async()=>{
+  const all=await api('GET','/admin/office/prospects');const stages=['New','Contacted','Demo booked','Offer sent','Won','Lost'];
+  const rows=pStage?all.filter(p=>p.stage===pStage):all.filter(p=>p.stage!=='Lost');
+  $('#view').innerHTML=`<div class="row" style="margin-top:12px">${['',...stages].map(s=>`<button class="b sm ${s===pStage?'gold':''}" onclick="pStage='${s}';render()">${s||'Active'} (${s?all.filter(p=>p.stage===s).length:all.filter(p=>p.stage!=='Lost').length})</button>`).join('')}</div>
+  <div class="row" style="margin-top:8px"><button class="b sm" onclick="act(()=>api('POST','/admin/office/run/scout'),'Scout ran')">Find prospects now</button><button class="b sm" onclick="act(()=>api('POST','/admin/office/run/qualifier'),'Checked')">Check websites now</button><button class="b sm" onclick="act(()=>api('POST','/admin/office/run/writer'),'Drafts made')">Draft emails now</button></div>
+  ${rows.map(p=>`<div class="card"><div class="row"><b class="sp">${esc(p.company||p.name)}</b>${p.score!=null?`<span class="tag ${p.score>=60?'ok':'bad'}">fit ${p.score}</span>`:''}<span class="tag">${esc(p.stage)}</span></div>
+    <div class="mute small">${esc([p.niche,p.city].filter(Boolean).join(' · '))}${p.website?` · <a href="${esc(p.website)}" target="_blank" rel="noopener">site</a>`:''}${p.email?' · '+esc(p.email):''}${p.phone?' · '+esc(p.phone):''}</div>
+    ${p.fit_reason?`<div class="small" style="margin-top:4px">${esc(p.fit_reason)}</div>`:''}${p.needs?`<div class="small" style="color:var(--gold)">${esc(p.needs)}</div>`:''}
+    <div class="row" style="margin-top:8px"><select onchange="act(()=>api('PATCH','/admin/office/prospects/${p.id}',{stage:this.value}),this.value==='Won'?'Won: Donna is setting up their app':'Moved')">${stages.map(s=>`<option ${s===p.stage?'selected':''}>${s}</option>`).join('')}</select>
+    ${p.emails_sent&&!p.replied?`<button class="b sm" onclick="act(()=>api('PATCH','/admin/office/prospects/${p.id}',{replied:true}),'Follow-ups stopped')">They replied</button>`:''}${p.client_business?`<span class="tag ok">client: ${esc(p.client_business)}</span>`:''}</div></div>`).join('')||'<div class="card mute">No prospects here yet.</div>'}
+  <h2>Add a prospect yourself</h2><div class="card"><div class="grid2"><div><label>Business</label><input id="np_c"></div><div><label>Owner name</label><input id="np_n"></div><div><label>Email</label><input id="np_e"></div><div><label>Phone</label><input id="np_p"></div><div><label>Website</label><input id="np_w"></div><div><label>Niche</label><input id="np_i"></div></div>
+  <div style="margin-top:10px"><button class="b gold" onclick="act(()=>api('POST','/admin/office/prospects',{company:$('#np_c').value,name:$('#np_n').value,email:$('#np_e').value,phone:$('#np_p').value,website:$('#np_w').value,niche:$('#np_i').value}),'Added')">Add</button></div></div>`;
+};
+
+let openClient='';
+VIEWS.clients=async()=>{
+  const hq=await api('GET','/admin/hq');const clients=hq.clients.filter(c=>c.id!=='donna');
+  let detail='';
+  if(openClient){const [b,plan,bill]=await Promise.all([api('GET','/b/'+openClient),api('GET',`/admin/businesses/${openClient}/plan`),api('GET',`/b/${openClient}/billing`)]);
+    detail=`<div class="card"><div class="row"><b class="sp">${esc(b.name)}</b><button class="b sm" onclick="openClient='';render()">Close</button></div>
+    <h2>Features (off = upsell in their app)</h2>${b.feature_list.map(f=>`<div class="check"><input type="checkbox" style="width:auto" ${f.on?'checked':''} onchange="act(()=>api('PATCH','/b/${b.id}',{features:{${f.key}:this.checked}}),'Saved')"><div class="sp">${esc(f.label)}<div class="mute small">${esc(f.pitch)}</div></div></div>`).join('')}
+    <h2>Plan</h2><div class="grid2"><div><label>Monthly ($)</label><input id="pl_m" value="${plan.monthly_cents!=null?plan.monthly_cents/100:''}"></div><div><label>Per minute ($)</label><input id="pl_p" value="${plan.per_minute_cents!=null?plan.per_minute_cents/100:''}"></div><div><label>Free months</label><input id="pl_f" value="${plan.free_months??1}"></div><div><label>Start date</label><input id="pl_s" value="${esc(plan.start_date||new Date().toISOString().slice(0,10))}"></div></div>
+    <div class="row" style="margin-top:10px"><button class="b gold" onclick="act(()=>api('PUT','/admin/businesses/${b.id}/plan',{monthly_cents:Math.round($('#pl_m').value*100),per_minute_cents:Math.round($('#pl_p').value*100),free_months:+$('#pl_f').value,start_date:$('#pl_s').value}),'Plan saved')">Save plan</button>
+    <button class="b" onclick="act(async()=>{const r=await api('POST','/admin/businesses/${b.id}/card-setup');if(r.url){navigator.clipboard&&navigator.clipboard.writeText(r.url).catch(()=>{});toast('Card link copied')}else toast(r.error)})">Card-on-file link</button>
+    <button class="b" onclick="act(async()=>{const r=await api('POST','/admin/businesses/${b.id}/invoices',{});toast('Invoice '+money(r.total_cents)+(r.pay_url?' (pay link ready)':''))})">Invoice this month</button>
+    <button class="b" onclick="act(async()=>{const r=await api('POST','/admin/businesses/${b.id}/tokens',{});window.prompt('New app access code (shown once, copy it now):',r.app_token)})">New access code</button></div>
+    <h2>Invoices</h2>${bill.invoices.map(i=>`<div class="check"><span class="sp">${esc(i.period)} · ${money(i.total_cents)}</span><span class="tag ${i.status==='paid'?'ok':i.status==='open'?'gold':''}">${esc(i.status)}</span></div>`).join('')||'<div class="mute small">None yet.</div>'}
+    <div class="mute small" style="margin-top:8px">Minutes this month: ${bill.minutes_this_month}</div></div>`}
+  $('#view').innerHTML=`<h2>Clients (${clients.length})</h2>${detail}${clients.map(c=>`<div class="card" onclick="openClient='${c.id}';render()" style="cursor:pointer"><div class="row"><b class="sp">${esc(c.name)}</b><span class="tag ${c.revenue_this_month_cents?'ok':''}">${c.in_free_month?'free month':money(c.revenue_this_month_cents)+'/mo'}</span></div>
+    <div class="mute small">${c.minutes_this_month} min · cost ${money(c.cost_this_month_cents)} · margin ${money(c.margin_cents)} · ${c.contacts} customers</div>${c.alerts.length?`<div class="small" style="color:var(--gold)">${c.alerts.map(esc).join(' · ')}</div>`:''}</div>`).join('')||'<div class="card mute">No clients yet. Mark a prospect Won and Donna sets them up.</div>'}
+  <h2>Add a client directly</h2><div class="card"><div class="grid2"><div><label>Business name</label><input id="nc_n"></div><div><label>Owner email</label><input id="nc_e"></div><div><label>Phone</label><input id="nc_p"></div><div><label>Industry</label><input id="nc_i"></div></div>
+  <div style="margin-top:10px"><button class="b gold" onclick="act(async()=>{const r=await api('POST','/admin/businesses',{name:$('#nc_n').value,email:$('#nc_e').value,phone:$('#nc_p').value,industry:$('#nc_i').value});openClient=r.id;window.prompt('Client app created. Access code (shown once, copy it now):',r.app_token)})">Create client app</button></div></div>`;
+};
+
+VIEWS.donna=async()=>{
+  const [o,st,chat,brain,trust]=await Promise.all([api('GET','/admin/office'),api('GET','/admin/office/settings'),api('GET','/admin/office/chat'),api('GET','/admin/office/brain'),api('GET','/admin/office/trust')]);
+  const AG={scout:'Finds prospects',qualifier:'Checks their websites',writer:'Writes emails + follow-ups',onboarding:'Sets up new clients',manager:'Client reports + health',billing:'Payment reminders',briefing:'Your morning brief'};
+  $('#view').innerHTML=`<h2>Talk to Donna</h2><div class="card"><div class="chat" id="chat">${chat.map(m=>`<div class="msg ${m.role==='owner'?'o':'d'}">${esc(m.text)}</div>`).join('')||'<div class="mute small">Ask anything, or start with "rule:" / "remember:" to teach her.</div>'}</div>
+    <div class="row" style="margin-top:8px"><input id="cm" class="sp" placeholder='e.g. "rule: never email on weekends"' onkeydown="if(event.key==='Enter')say()"><button class="b gold" onclick="say()">Send</button></div></div>
+  <h2>Her team</h2>${Object.entries(AG).map(([k,l])=>`<div class="card"><div class="row"><input type="checkbox" style="width:auto" ${o.agents[k].on?'checked':''} onchange="act(()=>api('PATCH','/admin/office/settings',{agents:{${k}:this.checked}}),'Saved')"><div class="sp"><b>${l}</b><div class="mute small">last run ${when(o.agents[k].last_run)}</div></div><button class="b sm" onclick="act(async()=>{const r=await api('POST','/admin/office/run/${k}');toast(JSON.stringify(r).slice(0,140))})">Run now</button></div></div>`).join('')}
+  <h2>Earned trust (automatic sending)</h2><div class="card">${Object.entries(trust).map(([k,t])=>`<div class="check"><div class="sp">${esc(t.label)}<div class="mute small">${t.clean_streak} approved in a row unchanged · ${Math.round(t.clean_rate_last_30*100)}% clean</div></div>${(st.sending.auto_kinds||[]).includes(k)&&st.sending.mode==='auto'?'<span class="tag ok">automatic</span>':t.ready_for_auto?`<button class="b sm gold" onclick="act(()=>api('PATCH','/admin/office/settings',{sending:{mode:'auto',auto_kinds:[...new Set([...(${JSON.stringify(st.sending.auto_kinds||[])}),'${k}'])]}}),'Automatic on')">Turn on auto</button>`:'<span class="tag">needs approval</span>'}</div>`).join('')}
+    ${st.sending.mode==='auto'?`<button class="b sm red" style="margin-top:8px" onclick="act(()=>api('PATCH','/admin/office/settings',{sending:{mode:'approve',auto_kinds:[]}}),'Back to approve-everything')">Stop all automatic sending</button>`:''}</div>
+  <h2>Her brain (${brain.length})</h2><div class="card"><div class="row"><select id="bk" style="width:auto"><option value="rule">rule</option><option value="fact">fact</option><option value="preference">preference</option></select><input id="bt" class="sp" placeholder="Something Donna should always know"><button class="b gold" onclick="act(()=>api('POST','/admin/office/brain',{kind:$('#bk').value,text:$('#bt').value,pinned:$('#bk').value==='rule'}),'Saved to brain')">Add</button></div>
+    ${brain.slice(0,60).map(b=>`<div class="check"><span class="tag ${b.kind==='rule'?'gold':''}">${esc(b.kind)}</span><div class="sp small">${esc(b.text)}</div><button class="b sm" title="Archive (kept forever, just not used)" onclick="act(()=>api('PATCH','/admin/office/brain/${b.id}',{archived:true}),'Archived')">×</button></div>`).join('')}</div>
+  <h2>Settings</h2><div class="card">
+    <label>Target niches (comma separated)</label><input id="t_n" value="${esc((st.targets.niches||[]).join(', '))}" placeholder="plumbers, HVAC, barbershops, dentists">
+    <div class="grid2"><div><label>Cities</label><input id="t_c" value="${esc((st.targets.cities||[]).join(', '))}"></div><div><label>New prospects per day</label><input id="t_d" value="${st.targets.per_day}"></div>
+    <div><label>Minimum fit score (0-100)</label><input id="t_s" value="${st.targets.min_score}"></div><div><label>Daily AI budget ($, 0 = no cap)</label><input id="t_b" value="${(st.budget.daily_cents||0)/100}"></div>
+    <div><label>Mailing address on emails (P.O. box)</label><input id="t_a" value="${esc(st.sender.address||'')}" placeholder="PO Box ..., Ottawa ON"></div><div><label>Replies go to</label><input id="t_r" value="${esc(st.sending.reply_to||'')}"></div>
+    <div><label>Max automatic emails per day</label><input id="t_l" value="${st.sending.daily_limit}"></div><div><label>Sign emails as</label><input id="t_sn" value="${esc(st.sender.name)}"></div></div>
+    <label>What Donna sells (her pitch)</label><textarea id="t_o" style="min-height:70px">${esc(st.offer.summary)}</textarea>
+    <div style="margin-top:10px"><button class="b gold" onclick="saveSettings()">Save settings</button></div></div>`;
+  const c=$('#chat');c.scrollTop=c.scrollHeight;
+};
+async function say(){const v=$('#cm').value.trim();if(!v)return;$('#cm').value='';const c=$('#chat');c.insertAdjacentHTML('beforeend',`<div class="msg o">${esc(v)}</div><div class="msg d mute">…</div>`);c.scrollTop=c.scrollHeight;try{await api('POST','/admin/office/chat',{message:v})}catch(e){toast(e.message)}render()}
+function saveSettings(){const L=s=>s.split(',').map(x=>x.trim()).filter(Boolean);act(()=>api('PATCH','/admin/office/settings',{targets:{niches:L($('#t_n').value),cities:L($('#t_c').value),per_day:+$('#t_d').value,min_score:+$('#t_s').value},budget:{daily_cents:Math.round($('#t_b').value*100)},sender:{address:$('#t_a').value,name:$('#t_sn').value},sending:{reply_to:$('#t_r').value,daily_limit:+$('#t_l').value},offer:{summary:$('#t_o').value}}),'Settings saved')}
+render();setInterval(()=>{if(document.visibilityState==='visible'&&tab==='today'&&!document.activeElement.matches('input,textarea'))render()},60000);
+</script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0b0b0c">
+<title>Donna</title>
+<style>
+:root{--bg:#0b0b0c;--card:#151416;--line:#2a2629;--fg:#f3eee6;--mute:#a59d93;--gold:#d4af6a;--maroon:#7a1f2b;--ok:#5fb37c;--bad:#e06b6b}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:#0b0b0cee;padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left))}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700}.brand b{color:var(--gold)}.dot{width:28px;height:28px;border-radius:50%;background:radial-gradient(circle at 35% 35%,var(--gold),var(--maroon))}
+nav{display:flex;gap:6px;overflow-x:auto;margin-top:10px;scrollbar-width:none}nav::-webkit-scrollbar{display:none}
+nav button{flex:0 0 auto;border:1px solid var(--line);background:var(--card);color:var(--mute);padding:8px 14px;border-radius:999px;font:inherit}nav button.on{background:var(--maroon);color:#fff;border-color:var(--maroon)}
+main{padding:8px max(16px,env(safe-area-inset-right)) 90px max(16px,env(safe-area-inset-left));max-width:760px;margin:0 auto}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--gold);margin:22px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:8px 0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}.kpi .v{font-size:24px;font-weight:700}.kpi .l{color:var(--mute);font-size:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sp{flex:1}.mute{color:var(--mute);font-size:13px}.small{font-size:12px}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--mute)}.tag.ok{color:var(--ok)}.tag.bad{color:var(--bad)}
+.b{border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;background:#2a2629;color:var(--fg);cursor:pointer}.b.gold{background:var(--gold);color:#1a1410}.b.sm{padding:6px 10px;font-size:13px}
+input,textarea{width:100%;background:#0f0e10;border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:9px 10px;font:inherit}
+.switch{display:flex;align-items:center;gap:12px}.big{font-size:20px;font-weight:700}
+.msg{padding:8px 11px;border-radius:12px;max-width:85%;white-space:pre-wrap;margin:4px 0}.msg.out{margin-left:auto;background:var(--maroon)}.msg.in{background:#221f22}
+.toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#222;border:1px solid var(--line);padding:10px 14px;border-radius:12px;z-index:9}
+</style>
+</head>
+<body>
+<header><div class="brand"><div class="dot"></div><div id="bn">Donna</div></div><nav id="tabs"></nav></header>
+<main id="view"></main>
+<script>
+const $=s=>document.querySelector(s);const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const when=s=>s?new Date(s).toLocaleString('en-CA',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
+let TOKEN='';try{TOKEN=localStorage.getItem('donna_code')||''}catch{}
+let BIZ=null,tab='home',openConv='';
+function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),3000)}
+async function api(m,p,b){const r=await fetch('/api'+p,{method:m,headers:{authorization:'Bearer '+TOKEN,...(b?{'content-type':'application/json'}:{})},body:b?JSON.stringify(b):undefined});const t=await r.text();let j;try{j=JSON.parse(t)}catch{j=t}if(r.status===401){signOut();throw new Error('Please sign in again')}if(!r.ok)throw Object.assign(new Error((j&&j.error)||'error'),{body:j});return j}
+function signOut(){TOKEN='';try{localStorage.removeItem('donna_code')}catch{}BIZ=null;login()}
+function login(msg){$('#tabs').innerHTML='';$('#view').innerHTML=`<div class="card" style="margin-top:30px"><div class="big">Welcome to Donna</div><p class="mute">Enter the access code from your welcome email.</p><input id="code" placeholder="dk_..." autocomplete="off"><div style="margin-top:10px"><button class="b gold" onclick="signIn()">Open my app</button></div>${msg?`<p style="color:var(--bad)">${esc(msg)}</p>`:''}</div>`}
+async function signIn(){TOKEN=$('#code').value.trim();try{const me=await api('GET','/me');if(!me.business)throw new Error('That code is for Donna HQ, not a business app.');try{localStorage.setItem('donna_code',TOKEN)}catch{}BIZ=me.business;render()}catch(e){login(e.message)}}
+const TABS=()=>[['home','Home'],['calls','Calls'],['cal','Calendar'],['people','Customers'],['msgs','Messages'],...(BIZ.features.orders?[['orders','Orders']]:[]),['more','More']];
+function drawTabs(){$('#tabs').innerHTML=TABS().map(([k,l])=>`<button class="${k===tab?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('')}
+async function render(){if(!BIZ)return login();$('#bn').innerHTML=`${esc(BIZ.name)} <b>· Donna</b>`;drawTabs();try{await V[tab]()}catch(e){$('#view').innerHTML=`<div class="card">${esc(e.message)}${e.body&&e.body.upsell?`<p class="mute">${esc(e.body.upsell.pitch)}</p><button class="b gold" onclick="ask('${e.body.upsell.key}')">I want this</button>`:''}</div>`}}
+async function ask(k){try{await api('POST',`/b/${BIZ.id}/upsell-requests`,{feature:k});toast("Request sent. We'll be in touch.")}catch(e){toast(e.message)}}
+const V={};
+V.home=async()=>{const id=BIZ.id;const [rs,calls,appts]=await Promise.all([api('GET',`/b/${id}/receptionist`),api('GET',`/b/${id}/calls?limit=200`),api('GET',`/b/${id}/appointments?from=${new Date().toISOString()}`)]);
+  const wk=Date.now()-7*864e5,c7=calls.filter(c=>Date.parse(c.created_at)>wk);
+  $('#view').innerHTML=`<div class="card switch"><div class="sp"><div class="big">Donna is ${rs.on!==false?'answering':'off'}</div><div class="mute">${rs.on!==false?'Every call is answered 24/7.':'Calls go to you.'}</div></div><button class="b ${rs.on!==false?'':'gold'}" onclick="flip(${rs.on===false})">${rs.on!==false?'Turn off':'Turn on'}</button></div>
+  <h2>Last 7 days</h2><div class="kpis"><div class="card kpi"><div class="v">${c7.length}</div><div class="l">calls</div></div><div class="card kpi"><div class="v">${c7.filter(c=>c.outcome==='booked').length}</div><div class="l">booked on the phone</div></div><div class="card kpi"><div class="v">${c7.filter(c=>c.outcome==='missed').length}</div><div class="l">missed (texted back)</div></div></div>
+  <h2>Coming up</h2>${appts.slice(0,8).map(a=>`<div class="card row"><b class="sp">${esc(a.contact_name||'Customer')}</b><span class="mute">${when(a.start)}</span><span class="tag">${esc(a.service||a.status)}</span></div>`).join('')||'<div class="card mute">No upcoming bookings.</div>'}
+  <h2>Ask Donna</h2><div class="card"><div class="row"><input id="q" class="sp" placeholder="How many calls did I miss this week?" onkeydown="if(event.key==='Enter')askD()"><button class="b gold" onclick="askD()">Ask</button></div><div id="ans" class="mute" style="margin-top:8px"></div></div>`};
+async function flip(on){try{await api('PATCH',`/b/${BIZ.id}/receptionist`,{on});render()}catch(e){toast(e.message)}}
+async function askD(){const q=$('#q').value.trim();if(!q)return;$('#ans').textContent='…';try{$('#ans').textContent=(await api('POST',`/b/${BIZ.id}/ask`,{question:q})).answer}catch(e){$('#ans').textContent=e.message}}
+V.calls=async()=>{const calls=await api('GET',`/b/${BIZ.id}/calls`);$('#view').innerHTML=`<h2>Calls</h2>`+(calls.map(c=>`<div class="card"><div class="row"><b class="sp">${esc(c.from||c.to||'Unknown')}</b><span class="tag ${c.outcome==='missed'?'bad':c.outcome==='booked'?'ok':''}">${esc(c.outcome||c.status)}</span></div><div class="mute small">${when(c.created_at)} · ${Math.round((c.seconds||0)/60*10)/10} min</div>${c.summary?`<div style="margin-top:6px">${esc(c.summary)}</div>`:''}</div>`).join('')||'<div class="card mute">No calls yet.</div>')};
+V.cal=async()=>{const a=await api('GET',`/b/${BIZ.id}/appointments?from=${new Date(Date.now()-864e5).toISOString()}`);$('#view').innerHTML=`<h2>Calendar</h2>`+(a.map(x=>`<div class="card"><div class="row"><b class="sp">${esc(x.contact_name||'Customer')}</b><span class="tag">${esc(x.status)}</span></div><div class="mute small">${when(x.start)} ${esc(x.service||'')}</div>${['booked','confirmed'].includes(x.status)?`<div class="row" style="margin-top:8px"><button class="b sm" onclick="st('${x.id}','completed')">Done</button><button class="b sm" onclick="st('${x.id}','no_show')">No-show</button><button class="b sm" onclick="st('${x.id}','cancelled')">Cancel</button></div>`:''}</div>`).join('')||'<div class="card mute">Nothing booked yet.</div>')};
+async function st(id,s){try{await api('PATCH',`/b/${BIZ.id}/appointments/${id}`,{status:s});render()}catch(e){toast(e.message)}}
+V.people=async()=>{const p=await api('GET',`/b/${BIZ.id}/contacts`);$('#view').innerHTML=`<h2>Customers (${p.length})</h2><input id="pq" placeholder="Search name or phone" oninput="for(const c of document.querySelectorAll('[data-q]'))c.style.display=c.dataset.q.includes(this.value.toLowerCase())?'':'none'">`+p.map(c=>`<div class="card" data-q="${esc(((c.name||'')+' '+(c.phone||'')+' '+(c.email||'')).toLowerCase())}"><div class="row"><b class="sp">${esc(c.name||c.phone||c.email||'Customer')}</b><span class="tag">${esc(c.stage)}</span></div><div class="mute small">${esc(c.phone||'')} ${esc(c.email||'')} · via ${esc(c.source)}</div>${(c.memory||[]).length?`<div class="small" style="margin-top:4px">${esc(c.memory[c.memory.length-1].fact)}</div>`:''}</div>`).join('')};
+V.msgs=async()=>{if(openConv){const m=await api('GET',`/b/${BIZ.id}/conversations/${openConv}`);$('#view').innerHTML=`<div class="row" style="margin-top:12px"><button class="b sm" onclick="openConv='';render()">Back</button></div><div class="card">${m.map(x=>`<div class="msg ${x.direction}">${esc(x.body)}<div class="small mute">${when(x.created_at)}${x.status&&x.status!=='sent'&&x.direction==='out'?' · '+esc(x.status):''}</div></div>`).join('')}</div><div class="row"><input id="mt" class="sp" placeholder="Text back…"><button class="b gold" onclick="sendM()">Send</button></div>`;return}
+  const c=await api('GET',`/b/${BIZ.id}/conversations`);$('#view').innerHTML=`<h2>Messages</h2>`+(c.map(x=>`<div class="card" style="cursor:pointer" onclick="openConv='${x.contact.id}';render()"><div class="row"><b class="sp">${esc(x.contact.name||x.contact.phone)}</b>${x.unread?`<span class="tag ok">${x.unread} new</span>`:''}</div><div class="mute small">${esc((x.last.body||'').slice(0,90))}</div></div>`).join('')||'<div class="card mute">No messages yet.</div>')};
+async function sendM(){const t=$('#mt').value.trim();if(!t)return;try{const r=await api('POST',`/b/${BIZ.id}/conversations/${openConv}`,{text:t});if(r.not_connected)toast('Texting is not connected yet; saved in the conversation.');render()}catch(e){toast(e.message)}}
+V.orders=async()=>{const o=await api('GET',`/b/${BIZ.id}/orders`);const next={new:'preparing',preparing:'ready',ready:'picked_up'};$('#view').innerHTML=`<h2>Orders</h2>`+(o.map(x=>`<div class="card"><div class="row"><b class="sp">${esc(x.contact_name||'Customer')}</b><span class="tag">${esc(x.status)}</span><b>$${(x.total_cents/100).toFixed(2)}</b></div><div class="small">${x.lines.map(l=>`${l.qty} × ${esc(l.name)}`).join(', ')}</div>${next[x.status]?`<button class="b sm gold" style="margin-top:8px" onclick="os('${x.id}','${next[x.status]}')">Mark ${next[x.status].replace('_',' ')}</button>`:''}</div>`).join('')||'<div class="card mute">No orders yet.</div>')};
+async function os(id,s){try{await api('PATCH',`/b/${BIZ.id}/orders/${id}`,{status:s});render()}catch(e){toast(e.message)}}
+V.more=async()=>{const me=await api('GET','/me');BIZ=me.business;const bill=await api('GET',`/b/${BIZ.id}/billing`);
+  $('#view').innerHTML=`<h2>Your plan</h2><div class="card">${bill.plan?`$${(bill.plan.monthly_cents/100).toFixed(0)}/month${bill.plan.per_minute_cents?` + $${(bill.plan.per_minute_cents/100).toFixed(2)}/min`:''} · ${bill.minutes_this_month} min this month`:'Your plan is being set up.'}${bill.invoices.filter(i=>i.status==='open'&&i.pay_url).map(i=>`<div style="margin-top:8px"><a class="b gold" href="${esc(i.pay_url)}" target="_blank" rel="noopener" style="text-decoration:none">Pay ${esc(i.period)} invoice</a></div>`).join('')}</div>
+  <h2>Add to your Donna</h2>${BIZ.upsells.map(u=>`<div class="card"><div class="row"><b class="sp">${esc(u.label)}</b><button class="b sm gold" onclick="ask('${u.key}')">I want this</button></div><div class="mute small">${esc(u.pitch)}</div></div>`).join('')||'<div class="card mute">You have everything switched on.</div>'}
+  <div style="margin-top:20px"><button class="b sm" onclick="signOut()">Sign out</button></div>`};
+(async()=>{if(!TOKEN)return login();try{const me=await api('GET','/me');BIZ=me.business;if(!BIZ)return signOut();render()}catch(e){login(e.message)}})();
+</script>
+</body>
+</html>

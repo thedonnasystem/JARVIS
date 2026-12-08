@@ -10,7 +10,7 @@ const L = require('./lib');
 const S = require('./store');
 const { Integrations } = require('./integrations');
 
-const MODULES = ['tenants', 'crm', 'messaging', 'bookings', 'receptionist', 'orders', 'automations', 'social', 'ads', 'recruiting', 'billing', 'ai', 'hq'];
+const MODULES = ['tenants', 'crm', 'messaging', 'bookings', 'receptionist', 'orders', 'automations', 'social', 'ads', 'recruiting', 'billing', 'ai', 'hq', 'office'];
 
 function createApi({ store, env = process.env, fetchImpl, adminCheck, clock } = {}) {
   store = store || S.fromEnv(env);

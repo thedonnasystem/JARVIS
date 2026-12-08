@@ -2,6 +2,7 @@ const http = require('http'), zlib = require('zlib'), crypto = require('crypto')
 const crypto0 = require('crypto');
 const fs = require('fs'), path = require('path');
 let tpl = '', bad = [];
+const OFFICE_FILE = path.join(__dirname, 'office.html'), APP_FILE = path.join(__dirname, 'app.html');
 const TPL_FILE = path.join(__dirname, 'template.html'), CFG_FILE = path.join(__dirname, 'hq_config.json');
 if (fs.existsSync(TPL_FILE)) tpl = fs.readFileSync(TPL_FILE, 'utf8');   // deployed from the repo: the files win over the old env payload
 else { const N = +process.env.NCH || 0, HS = (process.env.HS || '').split(','); let b = '';
@@ -44,6 +45,8 @@ http.createServer((req, res) => {
     req.on('data', d => { size += d.length; if (size > 1e6) { res.writeHead(413); res.end('too large'); req.destroy(); } else raw += d; });
     return req.on('end', () => { if (!res.writableEnded) api.handle(req, res, raw); });
   }
+  // Client business app: public page, every bit of data behind the business's own access code.
+  if (path === '/app') { res.writeHead(200, { ...H, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }); return res.end(fs.readFileSync(APP_FILE, 'utf8')); }
   let slug = path === '/' ? DEF : path.slice(1).split('/')[0];
   const isLogin = /\/login$/.test(path);
   const cfg = CF[slug];
@@ -59,6 +62,11 @@ http.createServer((req, res) => {
       });
     }
     if (cookie(req, 'dn_' + slug) !== tok(slug)) { res.writeHead(200, { ...H, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(login(slug, false)); }
+  }
+  // Donna HQ is the live office app (office.html, talks to /api). The earlier 3-tab screen stays at /<slug>/classic.
+  if (cfg.gated && slug === DEF && !/\/classic$/.test(u.pathname) && fs.existsSync(OFFICE_FILE)) {
+    res.writeHead(200, { ...H, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(fs.readFileSync(OFFICE_FILE, 'utf8'));
   }
   const html = tpl.replace('/*__CONFIG__*/null', () => safe(JSON.stringify(cfg)));
   res.writeHead(200, { ...H, 'content-type': 'text/html; charset=utf-8', 'cache-control': cfg.gated ? 'no-store' : 'no-cache' });
