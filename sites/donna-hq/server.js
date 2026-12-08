@@ -25,9 +25,25 @@ p{color:#9b8f8a;margin:0 0 22px}input{width:100%;padding:14px 16px;border-radius
 button{margin-top:12px;width:100%;padding:14px;border:0;border-radius:12px;background:linear-gradient(120deg,#e3c776,#c9a24a);color:#1a1205;font:600 15px Inter;cursor:pointer}.e{color:#e87a8a;margin-top:12px;min-height:18px;font-size:13px}</style>
 <form method=POST action="/${slug}/login"><h1>Donna<b>.</b></h1><p>HQ</p><input type=password name=p placeholder=Passphrase autofocus autocomplete=current-password><button>Enter</button><div class=e>${bad ? 'Wrong passphrase' : ''}</div></form></html>`;
 
+// ---- Donna App API (/api/...) ----------------------------------------------------------------
+const { createApi } = require('./api');
+const api = createApi({
+  // The HQ login cookie also unlocks the admin API, so the HQ screen can call it directly.
+  adminCheck: req => !!(DEF && CF[DEF] && CF[DEF].gated && PASS && cookie(req, 'dn_' + DEF) === tok(DEF)),
+  store: require('./api/store').fromEnv({ ...process.env, DONNA_DATA_FILE: process.env.DONNA_DATA_FILE || path.join(require('os').tmpdir(), 'donna-app.json') }),
+});
+api.ctx.ensureDonna().then(made => made && console.log('created Donna.AI as the first business')).catch(e => console.error('ensureDonna failed', e.message));
+api.start(60000);
+
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'); let path = u.pathname.replace(/\/+$/, '') || '/';
   if (path === '/healthz') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('ok'); }
+  if (path === '/api' || path.startsWith('/api/')) {
+    let raw = '', size = 0;
+    req.setEncoding('utf8');
+    req.on('data', d => { size += d.length; if (size > 1e6) { res.writeHead(413); res.end('too large'); req.destroy(); } else raw += d; });
+    return req.on('end', () => { if (!res.writableEnded) api.handle(req, res, raw); });
+  }
   let slug = path === '/' ? DEF : path.slice(1).split('/')[0];
   const isLogin = /\/login$/.test(path);
   const cfg = CF[slug];

@@ -1,1 +1,12 @@
-{ "name": "donna-hq", "version": "2.1.0", "private": true, "scripts": { "start": "node server.js" }, "engines": { "node": ">=20" } }
+{
+ "name": "donna-hq",
+ "version": "3.0.0",
+ "private": true,
+ "scripts": {
+  "start": "node server.js",
+  "test": "node --test test/*.test.js"
+ },
+ "engines": {
+  "node": ">=20"
+ }
+}
