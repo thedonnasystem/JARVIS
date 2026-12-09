@@ -110,7 +110,7 @@ function f(){var n=Math.round(+m.value*4.33*(+c.value/10)*(+v.value));document.g
     const c = await store.get(OFFICE, 'contacts', id);
     if (!c || !c.leak || c.unsubscribed) return html('<!doctype html><p style="font-family:system-ui">This report is no longer available.</p>');
     const st = await ctx.officeSettings();
-    if (!c.leak_viewed_at) {
+    if (!c.leak_viewed_at && query.preview !== '1') {   // the owner's own look (HQ link carries preview=1) is not the prospect opening it
       await store.update(OFFICE, 'contacts', c.id, { leak_viewed_at: ctx.now(), last_activity: ctx.now() });
       if (ctx.notify) await ctx.notify('hot_reply', `${c.company} just opened their Leak Report`, `${c.name || 'The owner'} at ${c.company} (${c.niche || ''}, ${c.city || ''}) is reading it now. A friendly call or reply today is well timed.`, { ref: c.id, key: 'leak-view:' + c.id });
     }

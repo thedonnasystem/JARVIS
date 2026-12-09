@@ -529,7 +529,7 @@ module.exports = (r, ctx) => {
   r.post('/admin/office/run/:agent', async ({ params }) => runAgent(params.agent, true), 'admin');
   r.get('/admin/office/prospects', async ({ query }) => {
     const rows = await store.find(OFFICE, 'contacts', { tags: { has: 'prospect' }, ...(query.stage ? { stage: query.stage } : {}) }, { order: 'last_activity', limit: 1000 });
-    return rows.map(c => ({ ...L.pick(c, ['id', 'company', 'name', 'niche', 'city', 'website', 'email', 'phone', 'stage', 'score', 'fit_reason', 'personal_line', 'needs', 'emails_sent', 'replied', 'client_business', 'last_activity', 'leak_viewed_at']), leak_url: c.leak && ctx.leakLink ? ctx.leakLink(c.id) : null, leak_quotes: c.leak ? (c.leak.quotes || []).length : 0 }));
+    return rows.map(c => ({ ...L.pick(c, ['id', 'company', 'name', 'niche', 'city', 'website', 'email', 'phone', 'stage', 'score', 'fit_reason', 'personal_line', 'needs', 'emails_sent', 'replied', 'client_business', 'last_activity', 'leak_viewed_at']), leak_url: c.leak && ctx.leakLink ? ctx.leakLink(c.id) + '&preview=1' : null, leak_quotes: c.leak ? (c.leak.quotes || []).length : 0 }));
   }, 'admin');
   r.post('/admin/office/prospects', async ({ body }) => {
     L.need(body, 'company');

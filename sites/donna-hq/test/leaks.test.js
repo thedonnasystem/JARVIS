@@ -46,7 +46,10 @@ test('leak report: built for good fits, real quotes only, signed page, first vie
     await t.call('POST', '/admin/office/run/qualifier');
     const [p] = (await t.call('GET', '/admin/office/prospects')).body;
     assert.ok(p.leak_url, 'report link exposed to HQ'); assert.equal(p.leak_quotes, 1, 'a quote without a source is dropped');
-    const path = p.leak_url.replace('https://hq.test/api', '');
+    assert.match(p.leak_url, /preview=1$/, 'HQ link does not count as the prospect opening it');
+    await t.call('GET', p.leak_url.replace('https://hq.test/api', ''), undefined, false);
+    assert.equal((await t.call('GET', '/admin/office/inbox')).body.filter(i => /opened their Leak Report/.test(i.title || i.subject || '')).length, 0, 'owner preview pings nobody');
+    const path = p.leak_url.replace('https://hq.test/api', '').replace('&preview=1', '');
     const page = await t.call('GET', path, undefined, false);
     assert.equal(page.status, 200); assert.match(page.headers.get('content-type'), /text\/html/); assert.match(page.headers.get('x-robots-tag'), /noindex/);
     assert.match(page.body, /Glebe Plumbing/); assert.match(page.body, /nobody picked up or called back/); assert.doesNotMatch(page.body, /Made up quote/);
