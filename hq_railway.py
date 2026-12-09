@@ -40,9 +40,13 @@ KEYS = {name: "donna-hq" for name in (
     "NETLIFY_FORM_SECRET", "HEYGEN_API_KEY", "FAL_KEY", "HF_CREDENTIALS", "ARK_API_KEY", "ARK_IMAGE_MODEL", "DONNA_SUPABASE_URL", "DONNA_SUPABASE_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
     "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER", "RETELL_API_KEY", "CALCOM_API_KEY",
     "CALCOM_WEBHOOK_SECRET", "INBOUND_EMAIL_SECRET")}
-GENERATED = ("DONNA_APP_KEY", "DONNA_ADMIN_TOKEN")
-# Copied from Jarvis's own settings on /railway so Donna can ping the owner on Telegram (same bot, same owner chat).
-COPIED = {"TELEGRAM_BOT_TOKEN": "TELEGRAM_BOT_TOKEN", "DONNA_OWNER_CHAT_ID": "JARVIS_OWNER_ID"}
+GENERATED = ("DONNA_APP_KEY", "DONNA_ADMIN_TOKEN", "INBOUND_EMAIL_SECRET", "CALCOM_WEBHOOK_SECRET")
+# Copied from Jarvis's own settings on /railway (owner, Dec 8: "why make new keys if we already have one"): Telegram so Donna can
+# ping the owner, and the Claude / email keys Jarvis already holds. Values go straight from Jarvis's environment to Railway.
+COPIED = {"TELEGRAM_BOT_TOKEN": "TELEGRAM_BOT_TOKEN", "DONNA_OWNER_CHAT_ID": "JARVIS_OWNER_ID",
+          "ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY", "RESEND_API_KEY": "RESEND_API_KEY", "MAIL_FROM": "MAIL_FROM"}
+# The database too (same Supabase project), but only once Donna's table exists: before the DB release the app keeps its temp store.
+DB_COPY = {"DONNA_SUPABASE_URL": "HQ_SUPABASE_URL", "DONNA_SUPABASE_KEY": "HQ_SUPABASE_SERVICE_KEY"}
 REPORT_AT = (8, 20)     # Toronto time
 
 _lookup = None          # bot.get_vault_secret_id(name) -> secret id or None
@@ -96,7 +100,7 @@ def check_token(token: str) -> str:
 def set_vars(service: str, values: dict) -> None:
     s = SERVICES[service]
     for k in values:
-        if k not in KEYS and k not in GENERATED and k not in COPIED and k != "PUBLIC_URL":
+        if k not in KEYS and k not in GENERATED and k not in COPIED and k not in DB_COPY and k != "PUBLIC_URL":
             raise RailwayError(f"{k} is not a key Jarvis may set")
     _gql("mutation($input: VariableCollectionUpsertInput!) { variableCollectionUpsert(input: $input) }",
          {"input": {"projectId": s["project"], "environmentId": s["environment"], "serviceId": s["service"], "variables": values, "replace": False, "skipDeploys": False}})
@@ -112,8 +116,22 @@ def save_token(token: str) -> str:
     return project
 
 
+def donna_table_ready() -> bool:
+    """True when the ws_donna_app_records table answers (the DB release has run)."""
+    import os
+    url, key = os.environ.get("HQ_SUPABASE_URL"), os.environ.get("HQ_SUPABASE_SERVICE_KEY")
+    if not url or not key:
+        return False
+    try:
+        st, _ = _request(url.rstrip("/") + "/rest/v1/ws_donna_app_records?select=id&limit=1", {"apikey": key, "Authorization": "Bearer " + key}, None, "GET")
+        return st == 200
+    except Exception:
+        return False
+
+
 def bootstrap() -> list[str]:
-    """Donna's own internal keys: generated here, kept in the vault, set on donna-hq. Never shown to anyone."""
+    """Donna's own internal keys: generated here, kept in the vault, set on donna-hq. Never shown to anyone.
+    Also copies what Jarvis already has (Telegram, Claude, email, and the database once Donna's table exists)."""
     values, made = {}, []
     for name in GENERATED:
         v = _secret("donna-hq/" + name)
@@ -126,6 +144,9 @@ def bootstrap() -> list[str]:
     import os
     for name, src in COPIED.items():
         if os.environ.get(src):
+            values[name] = os.environ[src]
+    if donna_table_ready():
+        for name, src in DB_COPY.items():
             values[name] = os.environ[src]
     set_vars("donna-hq", values)
     return made
@@ -259,7 +280,12 @@ async def railway_cmd(update, context) -> None:
     try:
         project = await asyncio.to_thread(save_token, args[0])
         made = await asyncio.to_thread(bootstrap)
-        await _reply(update, f"Railway connected ({project}). Donna's internal keys are set{' (new: ' + ', '.join(made) + ')' if made else ''}. Her server is restarting. Now send keys with /setkey NAME value.")
+        import os
+        copied = [n for n, src in COPIED.items() if os.environ.get(src)] + (list(DB_COPY) if await asyncio.to_thread(donna_table_ready) else [])
+        db = "database connected" if "DONNA_SUPABASE_URL" in copied else "database NOT connected yet (run the DB release, then /railway again)"
+        await _reply(update, f"Railway connected ({project}). Donna's internal keys are set{' (new: ' + ', '.join(made) + ')' if made else ''}; copied from me: "
+                             f"{', '.join(n for n in copied if not n.startswith('DONNA_SUPABASE')) or 'nothing'}; {db}. Her server is restarting. "
+                             "Still needed via /setkey: HEYGEN_API_KEY, FAL_KEY, ARK_API_KEY, CALCOM_API_KEY (her voice key goes in Railway directly).")
     except Exception as e:
         logger.warning("railway connect failed: %s", type(e).__name__)
         await _reply(update, f"Couldn't connect Railway: {e if isinstance(e, RailwayError) else type(e).__name__}")

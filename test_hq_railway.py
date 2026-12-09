@@ -44,6 +44,8 @@ class RailwayTests(unittest.TestCase):
             if url.endswith("/api/admin/office/report/claim"):
                 self.claims = getattr(self, "claims", 0) + 1
                 return 200, {"first": self.claims == 1, "day": "2026-12-09", "text": "Waiting for your OK: 2.\nHealth: 1 problem(s): 2 video(s) failed today"}
+            if "ws_donna_app_records" in url:
+                return getattr(self, "table", 404), []
             return 404, {"error": "no"}
         R.configure(lambda name: self.vault.index.get(name), http)
 
@@ -59,7 +61,7 @@ class RailwayTests(unittest.TestCase):
     def test_connect_bootstraps_internal_keys_once(self):
         self.assertEqual(R.save_token("good"), "shop-os-demos")
         made = R.bootstrap()
-        self.assertEqual(set(made), {"DONNA_APP_KEY", "DONNA_ADMIN_TOKEN"})
+        self.assertEqual(set(made), {"DONNA_APP_KEY", "DONNA_ADMIN_TOKEN", "INBOUND_EMAIL_SECRET", "CALCOM_WEBHOOK_SECRET"})
         upsert = [c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]][-1][2]["variables"]["input"]
         self.assertEqual(upsert["serviceId"], R.SERVICES["donna-hq"]["service"])
         self.assertEqual(upsert["variables"]["PUBLIC_URL"], "https://donna-hq-production.up.railway.app")
@@ -93,12 +95,20 @@ class RailwayTests(unittest.TestCase):
 
     def test_bootstrap_copies_telegram_so_donna_can_ping_the_owner(self):
         import os
-        old = {k: os.environ.get(k) for k in ("TELEGRAM_BOT_TOKEN", "JARVIS_OWNER_ID")}
-        os.environ["TELEGRAM_BOT_TOKEN"], os.environ["JARVIS_OWNER_ID"] = "123:abc", "777"
+        names = ("TELEGRAM_BOT_TOKEN", "JARVIS_OWNER_ID", "ANTHROPIC_API_KEY", "HQ_SUPABASE_URL", "HQ_SUPABASE_SERVICE_KEY")
+        old = {k: os.environ.get(k) for k in names}
+        os.environ.update({"TELEGRAM_BOT_TOKEN": "123:abc", "JARVIS_OWNER_ID": "777", "ANTHROPIC_API_KEY": "sk-ant-j", "HQ_SUPABASE_URL": "https://db.example", "HQ_SUPABASE_SERVICE_KEY": "svc"})
         try:
-            R.save_token("good"); R.bootstrap()
+            R.save_token("good")
+            self.table = 404
+            R.bootstrap()
             v = [c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]][-1][2]["variables"]["input"]["variables"]
-            self.assertEqual((v["TELEGRAM_BOT_TOKEN"], v["DONNA_OWNER_CHAT_ID"]), ("123:abc", "777"))
+            self.assertEqual((v["TELEGRAM_BOT_TOKEN"], v["DONNA_OWNER_CHAT_ID"], v["ANTHROPIC_API_KEY"]), ("123:abc", "777", "sk-ant-j"))
+            self.assertNotIn("DONNA_SUPABASE_URL", v, "no database until Donna's table exists")
+            self.table = 200
+            R.bootstrap()
+            v = [c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]][-1][2]["variables"]["input"]["variables"]
+            self.assertEqual((v["DONNA_SUPABASE_URL"], v["DONNA_SUPABASE_KEY"]), ("https://db.example", "svc"))
         finally:
             for k, x in old.items():
                 os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
