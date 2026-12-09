@@ -64,6 +64,7 @@ def configure(lookup, http=None) -> None:
 
 def _request(url: str, headers: dict, body: bytes | None, method: str):
     """HTTPS only, never follows a redirect (the bearer token can't be carried to another origin): the hands' shared opener."""
+    headers = {"User-Agent": "Jarvis/1.0 (thedonnasystem)", **headers}   # Railway's edge refuses Python's default user agent (403)
     if _http:
         return _http(url, headers, body, method)
     import hq_hands_adapters
