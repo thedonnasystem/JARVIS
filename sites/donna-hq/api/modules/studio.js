@@ -24,7 +24,7 @@ module.exports = (r, ctx) => {
   const NEG = 'low quality, blurry, distorted face, extra fingers, deformed hands, static, subtitles, watermark';
   const PLATFORMS = ['instagram', 'facebook', 'youtube', 'tiktok'];
   const DEF = {
-    content: { posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
+    content: { renderer: 'premium', premium_daily_cents: 500, posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
     persona: { name: 'Donna', look: 'a woman with long burgundy hair, glasses, a black blazer with gold trim, in a modern office, natural light, looking at the camera, speaking', image_media_id: null, voice: { provider: 'kokoro', voice_id: 'af_heart' } },
   };
   const fetchImpl = (...a) => ctx.integrations.fetch(...a);
@@ -142,11 +142,57 @@ module.exports = (r, ctx) => {
   }
 
   // ---- rendering (one step per tick, never blocks: voice+submit, then poll) -----------------------------------------
+  // Premium (HeyGen Avatar IV: one photo + her voice -> realistic lip-synced video) when connected and chosen,
+  // else the GPU worker. Premium spend is capped per day (content.premium_daily_cents).
+  const HG = 'https://api.heygen.com';
+  const hgCentsPerMin = () => L.num(ctx.env.HEYGEN_CENTS_PER_MIN, 231);
+  async function heygen() { const c = await ctx.integrations.connected(OFFICE, 'heygen'); return c ? { 'X-Api-Key': c.api_key, 'content-type': 'application/json' } : null; }
+  async function premiumSpentToday() { return (await store.find(OFFICE, 'office_runs', { agent: 'premium_video', day: ctx.now().slice(0, 10) }, { limit: 1000 })).reduce((s, x) => s + (x.cost_cents || 0), 0); }
+  async function renderPremium(h, st) {
+    let started = 0, finished = 0;
+    for (const post of await store.find(OFFICE, 'posts', { status: 'rendering', mode: 'premium' }, { limit: 10 })) {
+      try {
+        const b = await j(await fetchImpl(`${HG}/v3/videos/${encodeURIComponent(post.premium_id)}`, { headers: h }));
+        const d = b.data || b;
+        if (d.status === 'failed' || d.status === 'error') throw new Error('HeyGen could not make this video' + (d.error ? ': ' + JSON.stringify(d.error).slice(0, 150) : ''));
+        if (d.status !== 'completed' || !d.video_url) continue;
+        const vr = await fetchImpl(d.video_url); if (!vr.ok) throw new Error('could not download the HeyGen video');
+        const media_id = await putMedia(Buffer.from(await vr.arrayBuffer()), 'video/mp4', 'post ' + post.id);
+        await store.update(OFFICE, 'posts', post.id, { status: 'ready', media_id, rendered_at: ctx.now() });
+        const caption = `${post.caption}\n\n${(post.hashtags || []).map(x => '#' + x).join(' ')}`.trim();
+        const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
+        await store.update(OFFICE, 'posts', post.id, { approval_id: a.id, status: a.status === 'auto_sent' ? 'published' : 'waiting_approval' });
+        finished++;
+      } catch (e) { await failPost(post, e.message); }
+    }
+    const cap = L.num(st.content.premium_daily_cents, 500);
+    for (const post of await store.find(OFFICE, 'posts', { status: 'queued_render' }, { order: 'created_at', asc: true, limit: 2 })) {
+      try {
+        if (cap && (await premiumSpentToday()) >= cap) return { started, finished, stopped: 'daily premium video budget reached' };
+        const img = await getMedia(st.persona.image_media_id); if (!img) throw new Error('character image missing');
+        const v = await speak(post.script, st.persona.voice.provider === 'elevenlabs' ? st.persona.voice : { provider: 'kokoro', voice_id: st.persona.voice.voice_id });
+        const voice_media_id = await putMedia(v.buf, v.mime, 'voice ' + post.id);
+        const b = await j(await fetchImpl(`${HG}/v3/videos`, { method: 'POST', headers: h, body: JSON.stringify({
+          type: 'image', title: post.hook, image: { type: 'base64', media_type: img.mime, data: img.buf.toString('base64') }, audio_url: publicUrl(voice_media_id, 24 * 3600),
+          aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium',
+          motion_prompt: `Natural UGC selfie-style delivery to camera${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, light hand gestures.`.slice(0, 500) }) }));
+        const id = (b.data && b.data.video_id) || b.video_id; if (!id) throw new Error('HeyGen gave no video id');
+        const cost = Math.round(Math.max(v.seconds, 5) / 60 * hgCentsPerMin());
+        await store.insert(OFFICE, 'office_runs', { agent: 'premium_video', day: ctx.now().slice(0, 10), cost_cents: cost, status: 'ok', summary: 'HeyGen ' + id });
+        await store.update(OFFICE, 'posts', post.id, { status: 'rendering', mode: 'premium', premium_id: id, voice_media_id, voice_seconds: v.seconds, est_cost_cents: cost, submitted_at: ctx.now(), error: null });
+        started++;
+      } catch (e) { await failPost(post, e.message); }
+    }
+    return { started, finished, premium: true };
+  }
   async function renderQueue() {
-    const w = await worker(); if (!w) return { skipped: 'studio worker not connected' };
+    const st0 = await settings(); const h = st0.content.renderer !== 'gpu' ? await heygen() : null;
+    if (h) return renderPremium(h, st0);
+    const w = await worker(); if (!w) return { skipped: 'no video maker connected (HeyGen or the GPU worker)' };
     const st = await settings();
     let started = 0, finished = 0;
     for (const post of await store.find(OFFICE, 'posts', { status: 'rendering' }, { limit: 10 })) {
+      if (post.mode === 'premium') continue;
       try { if (await poll(w, post)) finished++; } catch (e) { await failPost(post, e.message); }
     }
     for (const post of await store.find(OFFICE, 'posts', { status: 'queued_render' }, { order: 'created_at', asc: true, limit: 2 })) {
@@ -303,13 +349,14 @@ module.exports = (r, ctx) => {
     const conn = await connectedPlatforms();
     const voiceOk = st.persona.voice.provider === 'elevenlabs' ? !!(await ctx.integrations.connected(OFFICE, 'elevenlabs')) : true;
     const w = await worker(); const health = await workerHealth();
-    return { ...st, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
+    return { ...st, premium: { connected: !!(await heygen()), spent_today_cents: await premiumSpentToday(), cents_per_min: hgCentsPerMin() }, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
       counts: ['queued_render', 'rendering', 'waiting_approval', 'published', 'failed'].reduce((m, s) => ({ ...m, [s]: posts.filter(x => x.status === s).length }), {}) };
   }, 'admin');
   r.patch('/admin/studio/settings', async ({ body }) => {
     const cur = await settings(); const patch = {};
     if (body.content) {
-      const c = { ...cur.content, ...L.pick(body.content, ['posts_per_day', 'platforms', 'pillars', 'tone', 'seconds']) };
+      const c = { ...cur.content, ...L.pick(body.content, ['posts_per_day', 'platforms', 'pillars', 'tone', 'seconds', 'renderer', 'premium_daily_cents']) };
+      c.renderer = c.renderer === 'gpu' ? 'gpu' : 'premium'; c.premium_daily_cents = Math.max(0, L.money(c.premium_daily_cents));
       c.posts_per_day = Math.max(0, Math.min(6, L.num(c.posts_per_day, 2))); c.seconds = Math.max(6, Math.min(30, L.num(c.seconds, 15)));
       c.platforms = (c.platforms || []).filter(p => PLATFORMS.includes(p)); c.pillars = (c.pillars || []).map(x => L.str(x, 120)).filter(Boolean).slice(0, 12); c.tone = L.str(c.tone, 200);
       patch.content = c;

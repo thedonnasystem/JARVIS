@@ -33,6 +33,9 @@ function world(mode = 's2v') {
       if (url.includes('/history/')) { const id = url.split('/history/')[1]; return reply({ [id]: { status: { status_str: 'success' }, outputs: { 15: { videos: [{ filename: id + '.mp4', subfolder: 'video', type: 'output' }] } } } }); }
       if (url.includes('/view?')) return reply(null, 200, CHUNK);
     }
+    if (url === 'https://api.heygen.com/v3/videos') { const b = JSON.parse(opt.body); assert.equal(b.type, 'image'); assert.equal(b.aspect_ratio, '9:16'); assert.match(b.audio_url, /\/api\/public\/media\//); assert.ok(b.image.data.length > 100); return reply({ data: { video_id: 'hg' + calls.length } }); }
+    if (url.startsWith('https://api.heygen.com/v3/videos/')) return reply({ data: { status: 'completed', video_url: 'https://cdn.heygen.test/v.mp4' } });
+    if (url === 'https://cdn.heygen.test/v.mp4') return reply(null, 200, CHUNK);
     if (url.includes('graph.facebook.com') && url.includes('/videos')) return reply({ id: 'fbvid1' });
     if (url.includes('graph.facebook.com') && url.endsWith('/media')) return reply({ id: 'igc1' });
     if (url.includes('graph.facebook.com') && url.includes('status_code')) return reply({ status_code: 'FINISHED' });
@@ -149,5 +152,27 @@ test('free 16 GB worker: voiceover-style video (5B clips of Donna + her full voi
     const vid = await t.call('GET', '/admin/media/' + p.media_id);
     assert.equal(vid.type, 'video/mp4');
     assert.equal((await t.call('GET', '/admin/studio')).body.worker.mode, 'i2v');
+  } finally { await t.close(); }
+});
+
+test('premium (HeyGen): realistic lip-synced video from her photo + ElevenLabs voice, daily cap respected', async () => {
+  const t = await boot({ HEYGEN_API_KEY: 'hg', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
+  try {
+    await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
+    const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
+    await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[0].id });
+    await t.call('PATCH', '/admin/studio/settings', { content: { premium_daily_cents: 10 } });
+    await t.call('POST', '/admin/studio/posts', { count: 2 });
+    const r1 = (await t.call('POST', '/admin/office/run/renderer')).body;
+    assert.equal(r1.started, 1); assert.match(r1.stopped, /budget/);
+    let posts = (await t.call('GET', '/admin/studio/posts')).body;
+    assert.equal(posts.filter(p => p.mode === 'premium').length, 1);
+    await t.call('POST', '/admin/office/run/renderer');
+    posts = (await t.call('GET', '/admin/studio/posts')).body;
+    const done = posts.find(p => p.mode === 'premium');
+    assert.equal(done.status, 'waiting_approval'); assert.ok(done.media_id);
+    const st = (await t.call('GET', '/admin/studio')).body;
+    assert.equal(st.premium.connected, true); assert.ok(st.premium.spent_today_cents >= 10);
+    assert.ok(!t.w.calls.some(c => c.url.startsWith('https://worker.test')), 'no GPU worker used');
   } finally { await t.close(); }
 });

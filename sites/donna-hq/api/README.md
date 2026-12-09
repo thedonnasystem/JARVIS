@@ -108,3 +108,6 @@ Retell custom functions are: `check_availability`, `book_appointment`, `send_boo
 - **Screens:**
   - `/hq` is Donna HQ, the owner app: Today, Approve, Prospects, Clients, Donna. The earlier screen is at `/hq/classic`.
   - `/app` is each client's own app, opened with their access code.
+
+## Backlog (owner decisions)
+- Premium clients only: their app lets them change the colour palette. Same theme and design, different colours. Not now (owner, Dec 8).
