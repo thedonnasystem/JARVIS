@@ -675,6 +675,18 @@ module.exports = (r, ctx) => {
     await ctx.officeRemember('fact', `Donna's character image was set on ${ctx.now().slice(0, 10)} (media ${id}).`, { topic: 'content', source: 'owner' });
     return { image_media_id: id, base_media_ids: base };
   }, 'admin');
+  // The owner's chosen character photo(s) shipped with the app (studio/seed/*.jpg): one click makes them her base photos.
+  r.post('/admin/studio/persona/seed', async () => {
+    const dir = path.join(__dirname, '..', '..', 'studio', 'seed');
+    const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /\.(jpe?g|png|webp)$/i.test(f)).sort() : [];
+    if (!files.length) throw L.notFound('no seed photos in the app');
+    const ids = [];
+    for (const f of files) ids.push(await putMedia(fs.readFileSync(path.join(dir, f)), /\.png$/i.test(f) ? 'image/png' : /\.webp$/i.test(f) ? 'image/webp' : 'image/jpeg', 'Donna character'));
+    const cur = await settings();
+    await save({ persona: { ...cur.persona, image_media_id: ids[0], base_media_ids: ids } });
+    await ctx.officeRemember('fact', `Donna's character photo was set from the owner's chosen image on ${ctx.now().slice(0, 10)}.`, { topic: 'content', source: 'owner' });
+    return { image_media_id: ids[0], base_media_ids: ids };
+  }, 'admin');
   r.post('/admin/studio/persona/base/remove', async ({ body }) => {
     const cur = await settings(); const base = (cur.persona.base_media_ids || []).filter(x => x !== body.media_id);
     await save({ persona: { ...cur.persona, base_media_ids: base, image_media_id: base.includes(cur.persona.image_media_id) ? cur.persona.image_media_id : (base[0] || null) } });
