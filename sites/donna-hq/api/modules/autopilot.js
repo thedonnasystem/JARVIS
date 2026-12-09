@@ -133,6 +133,10 @@ module.exports = (r, ctx) => {
         await ctx.officeSaveSettings({ targets: t });
         return `targets: ${t.niches.join(', ') || 'none'} in ${t.cities.join(', ')}`;
       }
+      case 'setup_calcom': {
+        const res = await calcomSetup();
+        return `Cal.com: event ${res.event}, webhook ${res.webhook}${res.booking_link ? ', booking link ' + res.booking_link : ''}`;
+      }
       default: return null;
     }
   }
@@ -145,8 +149,13 @@ module.exports = (r, ctx) => {
 {"do":"make_video","idea":"what the video is about","engine":"heygen|hero_veo (optional)"}
 {"do":"remember","text":"...","rule":true}
 {"do":"set_budget","dollars_per_day":5}
-{"do":"add_target","niche":"...","city":"..."}`;
+{"do":"add_target","niche":"...","city":"..."}
+{"do":"setup_calcom"}   (sets up the free consultation booking in Cal.com)`;
   ctx.officeChatAct = async (msg, from = 'owner') => {
+    if (/cal\.?com/i.test(msg) && /set ?up|connect|hook/i.test(msg)) {
+      try { const res = await calcomSetup(); return { reply: `Done. Cal.com event ${res.event}, webhook ${res.webhook}.${res.booking_link ? ' Booking link: ' + res.booking_link : ''}`, actions: [{ do: 'setup_calcom', result: 'ok' }] }; }
+      catch (e) { return { reply: 'Cal.com setup failed: ' + e.message, actions: [] }; }
+    }
     const hist = (await store.find(OFFICE, 'office_chat', {}, { order: 'seq', limit: 12 })).reverse().map(x => `${x.role === 'donna' ? 'Donna' : x.role === 'jarvis' ? 'Jarvis' : 'Owner'}: ${x.text}`).join('\n');
     const prospects = (await store.find(OFFICE, 'contacts', { tags: { has: 'prospect' } }, { order: 'last_activity', limit: 40 })).map(c => `${c.company || c.name} (${c.stage}${c.replied ? ', replied' : ''})`).join('; ');
     const res = await ctx.officeThink('chat', `You are Donna, the AI that runs the Donna.AI office for the owner (Moe). Jarvis, Moe's chief of staff, may also give you orders. Be brief and direct, short bullets. Use only the data and memory below; say so when you don't know. You cannot send emails or post anything without the owner's approval: drafts go to the Approve tab.
@@ -420,7 +429,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
   }, 'admin');
 
   // Cal.com in one click: with CALCOM_API_KEY she creates the consultation event + the webhook, and saves the booking link.
-  r.post('/admin/office/calcom/setup', async () => {
+  async function calcomSetup() {
     const c = await ctx.integrations.connected(OFFICE, 'calcom'); if (!c || !c.api_key) throw L.bad('Cal.com API key missing (Jarvis: /setkey CALCOM_API_KEY ...)');
     if (!ctx.env.CALCOM_WEBHOOK_SECRET) throw L.bad('CALCOM_WEBHOOK_SECRET missing (Jarvis makes it on /railway)');
     const H = v => ({ authorization: 'Bearer ' + c.api_key, 'content-type': 'application/json', ...(v ? { 'cal-api-version': v } : {}) });
@@ -438,7 +447,8 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
     const link = `https://cal.com/${username}/${slug}`;
     if (ev.ok || evNote === 'already there') await ctx.officeSaveSettings({ booking: { ...st.booking, link } });
     return { event: evNote, webhook: have ? 'already there' : 'added', booking_link: ev.ok || evNote === 'already there' ? link : null };
-  }, 'admin');
+  }
+  r.post('/admin/office/calcom/setup', async () => calcomSetup(), 'admin');
   r.post('/admin/notify/test', async () => telegram('Donna here: messages to you are working.'), 'admin');
 
   // ---- agents + tick -------------------------------------------------------------------------------------------------
