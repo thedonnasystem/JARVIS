@@ -248,7 +248,7 @@ module.exports = (r, ctx) => {
     catch (e) {
       if (ctx.notify) await ctx.notify('alert', 'New scenes are off: videos use her base photo for now', `BytePlus (Seedream) said: ${L.str(e.message, 200)}. Usually the BytePlus account profile or billing isn't finished.`, { key: 'scene-fail:' + ctx.now().slice(0, 10) });
       const base = (st.persona.base_media_ids || []).filter(Boolean);
-      return base.length ? base[Math.floor(Math.random() * base.length)] : st.persona.image_media_id;
+      return base.length ? base[base.length - 1] : st.persona.image_media_id;   // the desk (office) photo: the white-wall ones read as studio cut-outs on video
     }
   }
   async function sceneImage(post, st) {
