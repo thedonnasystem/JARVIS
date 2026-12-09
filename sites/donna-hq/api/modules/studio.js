@@ -234,7 +234,16 @@ module.exports = (r, ctx) => {
   async function ark() { const c = await ctx.integrations.connected(OFFICE, 'byteplus'); return c ? { key: c.api_key, model: c.model || 'seedream-4-5-251128' } : null; }
   const sceneCents = () => L.num(ctx.env.ARK_IMAGE_CENTS, 4);
   // One new scene image per video: her base photos as references, the writer's scene as the prompt. Cached on the post.
+  // A new scene per video; if the scene service is down or unpaid, the video still gets made from her base photo.
   async function postImage(post, st) {
+    try { return await sceneImage(post, st); }
+    catch (e) {
+      if (ctx.notify) await ctx.notify('alert', 'New scenes are off: videos use her base photo for now', `BytePlus (Seedream) said: ${L.str(e.message, 200)}. Usually the BytePlus account profile or billing isn't finished.`, { key: 'scene-fail:' + ctx.now().slice(0, 10) });
+      const base = (st.persona.base_media_ids || []).filter(Boolean);
+      return base.length ? base[Math.floor(Math.random() * base.length)] : st.persona.image_media_id;
+    }
+  }
+  async function sceneImage(post, st) {
     if (post.scene_media_id) return post.scene_media_id;
     const a = await ark(); const base = (st.persona.base_media_ids && st.persona.base_media_ids.length ? st.persona.base_media_ids : [st.persona.image_media_id]).filter(Boolean);
     if (!a || !base.length) return st.persona.image_media_id;
