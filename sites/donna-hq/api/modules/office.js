@@ -423,6 +423,17 @@ module.exports = (r, ctx) => {
     return { reminders: overdue.length };
   };
 
+  // Owner's plan (Dec 9): one scoreboard, last 7 days, in every morning brief (the Monday one is the weekly review).
+  async function scoreboard() {
+    const since = Date.parse(ctx.now()) - 7 * 864e5, inWeek = v => v && Date.parse(v) >= since;
+    const ps = await store.find(OFFICE, 'contacts', { tags: { has: 'prospect' } }, { limit: 10000 });
+    const sent = (await store.find(OFFICE, 'approvals', { status: { in: ['sent', 'auto_sent'] } }, { limit: 5000 })).filter(a => COLD.includes(a.kind) && inWeek(a.sent_at)).length;
+    const n = f => ps.filter(f).length;
+    const found = n(c => inWeek(c.found_at || c.created_at)), leaks = n(c => c.leak && inWeek(c.leak.built_at)), opened = n(c => inWeek(c.leak_viewed_at)), replies = n(c => inWeek(c.replied));
+    const booked = n(c => c.stage === 'Demo booked' && inWeek(c.last_activity)), won = n(c => c.stage === 'Won' && inWeek(c.last_activity));
+    const monday = new Date(ctx.now()).getUTCDay() === 1;
+    return [`${monday ? 'WEEKLY SCOREBOARD' : 'Last 7 days'}: ${found} prospects found, ${leaks} Leak Reports made, ${sent} emails sent, ${opened} reports opened, ${replies} replies, ${booked} audits booked, ${won} won.${sent ? ` Reply rate ${Math.round(replies / sent * 100)}%.` : ''}`];
+  }
   RUN.briefing = async () => {
     const o = await overview();
     const lines = [
@@ -431,6 +442,7 @@ module.exports = (r, ctx) => {
       `Clients: ${o.clients} active. ${o.inbox_open} alert(s)/idea(s) open.`,
       `AI spend yesterday: $${(o.spent_yesterday_cents / 100).toFixed(2)}.`,
       ...(ctx.officeHealthLines ? await ctx.officeHealthLines() : []),
+      ...(await scoreboard()),
     ];
     const brief = await store.insert(OFFICE, 'briefs', { day: today(), text: lines.join('\n') });
     return { brief: brief.text };

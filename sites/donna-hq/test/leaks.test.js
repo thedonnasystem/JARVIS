@@ -59,5 +59,7 @@ test('leak report: built for good fits, real quotes only, signed page, first vie
     await t.call('POST', '/admin/office/run/writer');
     const [a] = (await t.call('GET', '/admin/office/approvals?status=pending')).body;
     assert.match(a.body, /\/api\/public\/donna\/leak\?c=/, 'the first email links their report');
+    const brief = (await t.call('POST', '/admin/office/run/briefing')).body;
+    assert.match(JSON.stringify(brief), /1 prospects found, 1 Leak Reports made, 0 emails sent, 1 reports opened/, JSON.stringify(brief));
   } finally { await t.close(); }
 });
