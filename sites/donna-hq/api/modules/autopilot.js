@@ -407,6 +407,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
       `Clients: ${o.clients}. Videos posted in the last day: ${published}; ${posts.filter(p => p.status === 'waiting_approval').length} waiting for your OK.`,
       `AI today: $${(o.spent_today_cents / 100).toFixed(2)} of $${(o.budget_cents / 100).toFixed(2)}.${studio ? ` Content this month: budget $${(studio.content.monthly_cents / 100).toFixed(0)}.` : ''}`,
       ...(await ctx.officeHealthLines()),
+      ...(await (async () => { const g = await ctx.officeEmailStats(); return g.claude.sent + g.free.sent ? [`Cold emails: Claude ${g.claude.sent} sent (${(g.claude.reply_rate * 100).toFixed(1)}% replies), free AI ${g.free.sent} sent (${(g.free.reply_rate * 100).toFixed(1)}% replies).`] : []; })()),
       ...(inbox.length ? ['', 'Open items:', ...inbox.slice(0, 8).map(x => `• ${x.title}`)] : []),
       ...(weekly ? ['', weekly.text] : []),
     ];

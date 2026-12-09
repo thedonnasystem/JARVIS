@@ -69,8 +69,17 @@ module.exports = (r, ctx) => {
   const brainText = rows => rows.map(b => `- [${b.kind}] ${b.text}`).join('\n') || '- (nothing yet)';
 
   // ---- AI with budget + run log ---------------------------------------------------------------------------
+  // Which jobs run on free open models first (falls back to Claude if they fail). Web research and anything for clients stays on Claude;
+  // cold emails are routed by results (emailRoute). Owner switch: settings.ai.free = false puts everything back on Claude.
+  const FREE_JOBS = ['chat', 'replies', 'reflect', 'analyst', 'creator'];
   async function think(agent, system, user, maxTokens, opts = {}) {
     const st = await settings();
+    const route = (st.ai || {}).free === false ? 'paid' : opts.route || (FREE_JOBS.includes(agent) && !opts.web ? 'free' : 'paid');
+    if (route === 'free' && ctx.integrations.freeConnected()) {
+      const extra0 = L.str((st.prompts || {})[agent], 2000);
+      const f = await ctx.integrations.freeAi(extra0 ? `${system}\nOwner's standing instructions for this job (follow them):\n${extra0}` : system, user, maxTokens);
+      if (f.ok) { await store.insert(OFFICE, 'office_runs', { agent, day: today(), cost_cents: 0, provider: f.provider, model: f.model, status: 'ok' }); return f; }
+    }
     const spent = await spentToday();
     if (st.budget.daily_cents && spent >= st.budget.daily_cents) {
       if (ctx.notify) await ctx.notify('alert', 'Daily AI budget reached', `Donna used $${(spent / 100).toFixed(2)} of $${(st.budget.daily_cents / 100).toFixed(2)} today and paused her thinking until tomorrow. Raise it in Donna > Settings if you want more today.`, { key: 'budget:' + today() });
@@ -80,7 +89,8 @@ module.exports = (r, ctx) => {
     if (extra) system += `\nOwner's standing instructions for this job (follow them):\n${extra}`;
     if (st.ai && st.ai.model && !opts.model) opts = { ...opts, model: st.ai.model };
     const res = await ctx.integrations.ai(OFFICE, system, user, maxTokens, opts);
-    if (res.ok) await store.insert(OFFICE, 'office_runs', { agent, day: today(), cost_cents: res.cost_cents || 0, searches: res.searches || 0, tokens: ((res.usage || {}).input_tokens || 0) + ((res.usage || {}).output_tokens || 0), status: 'ok' });
+    if (res.ok) res.provider = 'claude';
+    if (res.ok) await store.insert(OFFICE, 'office_runs', { agent, day: today(), cost_cents: res.cost_cents || 0, provider: 'claude', searches: res.searches || 0, tokens: ((res.usage || {}).input_tokens || 0) + ((res.usage || {}).output_tokens || 0), status: 'ok' });
     return res;
   }
   function json(text) {
@@ -260,14 +270,48 @@ module.exports = (r, ctx) => {
   async function draftEmail(kind, c, extra = '') {
     const st = await settings();
     const past = await store.find(OFFICE, 'messages', { contact_id: c.id }, { limit: 10 });
+    const route = await emailRoute(kind);
     const res = await think('writer',
       `You write emails for ${st.sender.name} at ${st.sender.company}. Offer: ${st.offer.summary}\nPlain English, short (under 120 words), one clear ask (a quick call or reply), no hype, no fake numbers, no made-up facts about them. Sign as ${st.sender.name}. Do NOT add an address or unsubscribe line (added automatically).\nRules, preferences and lessons from the owner (follow them exactly):\n${brainText(await recall(kind + ' ' + (c.niche || ''), 25))}`,
-      `Write a ${KINDS[kind]}.\nTo: ${c.name || 'the owner'} at ${c.company} (${c.niche || 'local business'}, ${c.city || ''}). Website: ${c.website}\nTrue detail to mention: ${c.personal_line || 'none'}\nWhy they fit: ${c.fit_reason || ''}\nEarlier emails:\n${past.map(m => m.body.slice(0, 400)).join('\n---\n') || 'none'}\n${extra}\nReturn ONLY JSON: {"subject":"","body":""}`, 900);
+      `Write a ${KINDS[kind]}.\nTo: ${c.name || 'the owner'} at ${c.company} (${c.niche || 'local business'}, ${c.city || ''}). Website: ${c.website}\nTrue detail to mention: ${c.personal_line || 'none'}\nWhy they fit: ${c.fit_reason || ''}\nEarlier emails:\n${past.map(m => m.body.slice(0, 400)).join('\n---\n') || 'none'}\n${extra}\nReturn ONLY JSON: {"subject":"","body":""}`, 900, { route });
     if (!res.ok) return res;
     const d = json(res.text) || {};
     if (!d.subject || !d.body) return { ok: false, error: 'draft came back empty' };
-    return { ok: true, subject: d.subject, body: d.body };
+    return { ok: true, subject: d.subject, body: d.body, writer: res.provider === 'claude' ? 'claude' : 'free' };
   }
+
+  // Cold emails learn which writer to use from results (owner, Dec 8: once we know what gets replies, delegate to free models).
+  // Claude writes the first 30; then free models write 30% as a test; once free has 30 sent too, if its reply rate is at least 90% of
+  // Claude's and the owner rejects/edits them no more often (within 15 points), free writes 90% (Claude keeps 10% so we keep measuring).
+  const COLD = ['outreach_email', 'followup_email'];
+  async function emailStats() {
+    const aps = await store.find(OFFICE, 'approvals', { kind: { in: COLD } }, { limit: 20000 });
+    const contacts = new Map((await store.find(OFFICE, 'contacts', { tags: { has: 'prospect' } }, { limit: 20000 })).map(c => [c.id, c]));
+    const g = { claude: { sent: 0, replied: 0, decided: 0, clean: 0 }, free: { sent: 0, replied: 0, decided: 0, clean: 0 } };
+    for (const a of aps) {
+      const s = g[(a.meta || {}).writer === 'free' ? 'free' : 'claude'];
+      if (a.decided_at) { s.decided++; if (a.status !== 'rejected' && !a.edited) s.clean++; }
+      if (['sent', 'auto_sent'].includes(a.status)) { s.sent++; const c = contacts.get(a.contact_id); if (c && c.replied && c.replied > (a.sent_at || '')) s.replied++; }
+    }
+    for (const s of Object.values(g)) { s.reply_rate = s.sent ? Math.round(s.replied / s.sent * 1000) / 1000 : 0; s.clean_rate = s.decided ? Math.round(s.clean / s.decided * 1000) / 1000 : 0; }
+    return g;
+  }
+  async function emailRoute(kind) {
+    if (!COLD.includes(kind)) return 'paid';                 // offers and anything to warm people: best writer
+    const st = await settings(); const forced = (st.ai || {}).email_writer;
+    if (forced === 'free') return 'free'; if (forced === 'claude') return 'paid';
+    if (!ctx.integrations.freeConnected()) return 'paid';
+    const g = await emailStats(); let share;
+    if (g.claude.sent < 30) share = 0;
+    else if (g.free.sent < 30) share = 0.3;
+    else {
+      const wins = g.free.reply_rate >= 0.9 * g.claude.reply_rate && g.free.clean_rate >= g.claude.clean_rate - 0.15;
+      share = wins ? 0.9 : 0.1;
+      if (wins && ctx.notify) await ctx.notify('alert', 'Free AI writes cold emails as well as Claude', `Replies: free ${(g.free.reply_rate * 100).toFixed(1)}% vs Claude ${(g.claude.reply_rate * 100).toFixed(1)}%. 90% of cold emails now use the free writer.`, { key: 'email-free-wins' });
+    }
+    return Math.random() < share ? 'free' : 'paid';
+  }
+  ctx.officeEmailStats = emailStats;
 
   RUN.writer = async () => {
     const st = await settings();
@@ -287,7 +331,7 @@ module.exports = (r, ctx) => {
       if (!kind) continue;
       const d = await draftEmail(kind, c, extra);
       if (!d.ok) return { drafted, stopped: d.over_budget ? 'daily AI budget reached' : d.not_connected ? 'AI not connected' : d.error };
-      await queue(kind, { to: c.email, subject: d.subject, body: d.body, contact_id: c.id });
+      await queue(kind, { to: c.email, subject: d.subject, body: d.body, contact_id: c.id, meta: { writer: d.writer } });
       if (kind === 'offer_email') await store.update(OFFICE, 'contacts', c.id, { offer_drafted: ctx.now() });
       drafted++;
     }
@@ -439,7 +483,8 @@ module.exports = (r, ctx) => {
     if (body.sender) patch.sender = { ...cur.sender, ...L.pick(body.sender, ['name', 'company', 'address']) };
     if (body.offer) patch.offer = { ...cur.offer, summary: L.str(body.offer.summary, 1000) || cur.offer.summary };
     if (body.prompts && typeof body.prompts === 'object') patch.prompts = { ...cur.prompts, ...Object.fromEntries(Object.entries(body.prompts).filter(([k]) => /^[a-z_]{2,20}$/.test(k)).map(([k, v]) => [k, L.str(v, 2000) || ''])) };
-    if (body.ai) patch.ai = { model: /^[a-z0-9.-]{0,60}$/i.test(String(body.ai.model || '')) ? String(body.ai.model || '') : cur.ai.model };
+    if (body.ai) patch.ai = { ...cur.ai, ...(body.ai.model !== undefined ? { model: /^[a-z0-9.-]{0,60}$/i.test(String(body.ai.model || '')) ? String(body.ai.model || '') : cur.ai.model } : {}),
+      ...(body.ai.free !== undefined ? { free: body.ai.free !== false } : {}), ...(['auto', 'free', 'claude'].includes(body.ai.email_writer) ? { email_writer: body.ai.email_writer } : {}) };
     if (body.booking) { const link = L.str(body.booking.link, 300) || ''; if (link && !/^https:\/\//.test(link)) throw L.bad('booking link must start with https://'); patch.booking = { ...cur.booking, link, label: L.str(body.booking.label, 80) || cur.booking.label }; }
     await saveSettings(patch);
     if (body.sending && body.sending.mode) await remember('fact', `Owner set sending mode to ${patch.sending.mode}${patch.sending.auto_kinds.length ? ' for ' + patch.sending.auto_kinds.join(', ') : ''} on ${today()}.`, { source: 'settings' });

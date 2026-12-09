@@ -33,6 +33,7 @@ function fakeWorld() {
       return j({ content: [{ type: 'text', text }], usage: { input_tokens: 500, output_tokens: 100 } });
     }
     if (url.includes('api.telegram.org')) return j({ ok: true });
+    if (url.includes('api.groq.com')) { const b = JSON.parse(opt.body); const sys = b.messages[0].content; const txt = sys.includes('runs the Donna.AI office') ? JSON.stringify({ reply: 'free brain here', actions: [] }) : sys.includes('You write emails') ? JSON.stringify({ subject: 'Quick question', body: 'Hi, free writer.' }) : 'ok'; return j({ choices: [{ message: { content: '<think>x</think>' + txt } }], usage: {} }); }
     if (url.includes('api.cal.com/v2/me')) return j({ status: 'success', data: { username: 'moe' } });
     if (url.includes('api.cal.com/v2/event-types')) return j({ status: 'success', data: { id: 1 } }, 201);
     if (url.includes('api.cal.com/v2/webhooks')) return opt.method === 'POST' ? j({ status: 'success', data: { id: 9 } }, 201) : j({ status: 'success', data: [] });
@@ -199,5 +200,39 @@ test('Cal.com in one click: event + webhook with the secret, booking link saved'
     const wh = JSON.parse(t.w.sent.find(s => s.url.endsWith('/v2/webhooks') && s.opt.method === 'POST').opt.body);
     assert.equal(wh.secret, 'cal-secret'); assert.equal(wh.subscriberUrl, 'https://hq.test/api/hooks/calcom');
     assert.equal((await t.call('GET', '/admin/office/settings')).body.booking.link, 'https://cal.com/moe/free-ai-consultation');
+  } finally { await t.close(); }
+});
+
+test('free brain: inside jobs run on free models, research stays on Claude, cold-email writer chosen by results', async () => {
+  const t = await boot({ GROQ_API_KEY: 'gsk_x' });
+  try {
+    const r = (await t.call('POST', '/admin/office/chat', { message: 'hello' })).body;
+    assert.equal(r.reply, 'free brain here');
+    assert.equal(t.w.sent.filter(s => s.url.includes('anthropic')).length, 0, 'chat did not touch Claude');
+    // research needs the web: Claude
+    await t.call('PATCH', '/admin/office/settings', { targets: { niches: ['dentists'] } });
+    await t.call('POST', '/admin/office/run/scout');
+    assert.ok(t.w.sent.some(s => s.url.includes('anthropic') && s.opt.body.includes('prospect scout')));
+    // stats: Claude-written vs free-written cold emails and replies
+    const st = t.api.ctx.store;
+    const c1 = await st.insert('donna', 'contacts', { company: 'A', tags: ['prospect'], replied: '2026-12-09T00:00:00Z' });
+    const c2 = await st.insert('donna', 'contacts', { company: 'B', tags: ['prospect'] });
+    await st.insert('donna', 'approvals', { kind: 'outreach_email', status: 'sent', sent_at: '2026-12-08T10:00:00Z', decided_at: 'x', contact_id: c1.id, meta: { writer: 'free' } });
+    await st.insert('donna', 'approvals', { kind: 'outreach_email', status: 'sent', sent_at: '2026-12-08T10:00:00Z', decided_at: 'x', edited: true, contact_id: c2.id, meta: { writer: 'claude' } });
+    const g = await t.api.ctx.officeEmailStats();
+    assert.deepEqual([g.free.sent, g.free.replied, g.free.clean_rate, g.claude.sent, g.claude.replied, g.claude.clean_rate], [1, 1, 1, 1, 0, 0]);
+    // owner can force the writer; the approval records who wrote it
+    await t.call('PATCH', '/admin/office/settings', { ai: { email_writer: 'free' }, sender: { address: 'PO Box 1, Ottawa ON' } });
+    await t.call('POST', '/admin/office/prospects', { company: 'Glebe Plumbing', email: 'info@glebe.example' });
+    const p = (await t.call('GET', '/admin/office/prospects')).body.find(x => x.company === 'Glebe Plumbing');
+    await st.update('donna', 'contacts', p.id, { qualified_at: 'x', score: 90 });
+    await t.call('POST', '/admin/office/run/writer');
+    const ap = (await t.call('GET', '/admin/office/approvals')).body.find(a => a.contact_id === p.id);
+    assert.equal(ap.meta.writer, 'free'); assert.equal(ap.subject, 'Quick question');
+    // owner switch: everything back on Claude
+    await t.call('PATCH', '/admin/office/settings', { ai: { free: false } });
+    const before = t.w.sent.filter(s => s.url.includes('anthropic')).length;
+    await t.call('POST', '/admin/office/chat', { message: 'hello again' });
+    assert.equal(t.w.sent.filter(s => s.url.includes('anthropic')).length, before + 1);
   } finally { await t.close(); }
 });

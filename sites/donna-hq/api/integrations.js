@@ -150,6 +150,26 @@ class Integrations {
 
   // ---- AI (Anthropic) -------------------------------------------------------------------------
   // opts.web: { search: n, fetch: n } turns on Anthropic's server-side web search / page fetch.
+  // Free open models (owner, Dec 8: "run it on a free version for certain things"). OpenAI-compatible providers, tried in order;
+  // all are no-training tiers (OpenRouter asked to deny data collection). Keys: GROQ_API_KEY, CEREBRAS_API_KEY, OPENROUTER_API_KEY.
+  freeConnected() { return FREE.some(p => this.env[p.env]); }
+  async freeAi(system, user, maxTokens = 600) {
+    const order = String(this.env.DONNA_FREE_ORDER || 'groq,cerebras,openrouter').split(',').map(s => s.trim());
+    let last = { ok: false, not_connected: true };
+    for (const name of order) {
+      const p = FREE.find(x => x.name === name); if (!p || !this.env[p.env]) continue;
+      const model = this.env[`DONNA_${p.name.toUpperCase()}_MODEL`] || p.model;
+      const r = await this._json(p.url, { method: 'POST', headers: { authorization: 'Bearer ' + this.env[p.env], 'content-type': 'application/json' },
+        body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0.4, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], ...(p.extra || {}) }) });
+      if (r.ok) {
+        const text = String((((r.body.choices || [])[0] || {}).message || {}).content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+        if (text) return { ok: true, text, cost_cents: 0, provider: p.name, model, usage: r.body.usage || {} };
+        last = { ok: false, error: p.name + ' answered empty' };
+      } else last = r;
+    }
+    return last;
+  }
+
   async ai(tenant, system, user, maxTokens = 600, opts = {}) {
     const c = await this.connected(tenant, 'anthropic'); if (!c) return { ok: false, not_connected: true };
     const tools = [];
@@ -169,4 +189,10 @@ class Integrations {
   }
 }
 
-module.exports = { Integrations, CATALOG };
+const FREE = [
+  { name: 'groq', url: 'https://api.groq.com/openai/v1/chat/completions', env: 'GROQ_API_KEY', model: 'llama-3.3-70b-versatile' },
+  { name: 'cerebras', url: 'https://api.cerebras.ai/v1/chat/completions', env: 'CEREBRAS_API_KEY', model: 'gpt-oss-120b' },
+  { name: 'openrouter', url: 'https://openrouter.ai/api/v1/chat/completions', env: 'OPENROUTER_API_KEY', model: 'qwen/qwen3-235b-a22b:free', extra: { provider: { data_collection: 'deny' } } },
+];
+
+module.exports = { Integrations, CATALOG, FREE };
