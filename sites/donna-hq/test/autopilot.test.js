@@ -33,6 +33,9 @@ function fakeWorld() {
       return j({ content: [{ type: 'text', text }], usage: { input_tokens: 500, output_tokens: 100 } });
     }
     if (url.includes('api.telegram.org')) return j({ ok: true });
+    if (url.includes('api.cal.com/v2/me')) return j({ status: 'success', data: { username: 'moe' } });
+    if (url.includes('api.cal.com/v2/event-types')) return j({ status: 'success', data: { id: 1 } }, 201);
+    if (url.includes('api.cal.com/v2/webhooks')) return opt.method === 'POST' ? j({ status: 'success', data: { id: 9 } }, 201) : j({ status: 'success', data: [] });
     if (url.includes('api.resend.com')) return j({ id: 'em_1' });
     return j({ error: 'unexpected' }, 500);
   };
@@ -185,5 +188,16 @@ test('owner instructions reach the prompt; engine fallback picks the next connec
     assert.equal(studio.pickEngine(st, { engine: 'heygen' }, {}), null);
     await t.call('PATCH', '/admin/studio/settings', { content: { engine_overrides: { heygen: { cents_per_sec: 2.5 } } } });
     assert.equal((await t.call('GET', '/admin/studio')).body.engines.heygen.cents_per_sec, 2.5);
+  } finally { await t.close(); }
+});
+
+test('Cal.com in one click: event + webhook with the secret, booking link saved', async () => {
+  const t = await boot({ CALCOM_API_KEY: 'cal_live_x' });
+  try {
+    const r = (await t.call('POST', '/admin/office/calcom/setup')).body;
+    assert.deepEqual(r, { event: 'created', webhook: 'added', booking_link: 'https://cal.com/moe/free-ai-consultation' });
+    const wh = JSON.parse(t.w.sent.find(s => s.url.endsWith('/v2/webhooks') && s.opt.method === 'POST').opt.body);
+    assert.equal(wh.secret, 'cal-secret'); assert.equal(wh.subscriberUrl, 'https://hq.test/api/hooks/calcom');
+    assert.equal((await t.call('GET', '/admin/office/settings')).body.booking.link, 'https://cal.com/moe/free-ai-consultation');
   } finally { await t.close(); }
 });

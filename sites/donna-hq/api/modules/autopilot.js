@@ -410,6 +410,35 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
     if (first) await ctx.officeSetState({ flags: { ...(s.flags || {}), report_claimed: today() } });
     return { first, ...(await report()) };
   }, 'admin');
+  // Launch: the owner's on/off switch for the whole office (HQ > Today).
+  r.post('/admin/office/launch', async ({ body }) => {
+    const on = body.on !== false; const s = await ctx.officeState();
+    await ctx.officeSetState({ flags: { ...(s.flags || {}), launched: on, launched_at: on ? ctx.now() : (s.flags || {}).launched_at || null } });
+    await ctx.officeRemember('fact', `Owner ${on ? 'launched' : 'stopped'} the office on ${today()}.`, { source: 'launch' });
+    if (on) await telegram('Donna here: the office is live. I\'ll ping you when something needs you.');
+    return { launched: on };
+  }, 'admin');
+
+  // Cal.com in one click: with CALCOM_API_KEY she creates the consultation event + the webhook, and saves the booking link.
+  r.post('/admin/office/calcom/setup', async () => {
+    const c = await ctx.integrations.connected(OFFICE, 'calcom'); if (!c || !c.api_key) throw L.bad('Cal.com API key missing (Jarvis: /setkey CALCOM_API_KEY ...)');
+    if (!ctx.env.CALCOM_WEBHOOK_SECRET) throw L.bad('CALCOM_WEBHOOK_SECRET missing (Jarvis makes it on /railway)');
+    const H = v => ({ authorization: 'Bearer ' + c.api_key, 'content-type': 'application/json', ...(v ? { 'cal-api-version': v } : {}) });
+    const call = async (method, p, body, v) => { const res = await ctx.integrations.fetch('https://api.cal.com/v2' + p, { method, headers: H(v), body: body ? JSON.stringify(body) : undefined }); const t = await res.text(); let b; try { b = JSON.parse(t); } catch { b = {}; } return { ok: res.ok, status: res.status, b }; };
+    const me = await call('GET', '/me'); const username = me.b && me.b.data && me.b.data.username;
+    if (!me.ok || !username) throw L.bad(`Cal.com refused the key (${me.status})`);
+    const st = await ctx.officeSettings(); const slug = 'free-ai-consultation';
+    const ev = await call('POST', '/event-types', { title: 'Free AI consultation', slug, lengthInMinutes: 20, description: `A free 20-minute call with ${st.sender.company} about answering every call and following up every lead with AI.` }, '2024-06-14');
+    const evNote = ev.ok ? 'created' : /exist|unique|taken/i.test(JSON.stringify(ev.b)) ? 'already there' : `not created (${ev.status})`;
+    const url = `${(ctx.env.PUBLIC_URL || '').replace(/\/+$/, '')}/api/hooks/calcom`;
+    const list = await call('GET', '/webhooks');
+    const have = ((list.b && list.b.data) || []).find(w => w.subscriberUrl === url);
+    const wh = have ? { ok: true } : await call('POST', '/webhooks', { active: true, subscriberUrl: url, triggers: ['BOOKING_CREATED', 'BOOKING_RESCHEDULED', 'BOOKING_CANCELLED'], secret: ctx.env.CALCOM_WEBHOOK_SECRET });
+    if (!wh.ok) throw L.bad(`Cal.com would not add the webhook (${wh.status})`);
+    const link = `https://cal.com/${username}/${slug}`;
+    if (ev.ok || evNote === 'already there') await ctx.officeSaveSettings({ booking: { ...st.booking, link } });
+    return { event: evNote, webhook: have ? 'already there' : 'added', booking_link: ev.ok || evNote === 'already there' ? link : null };
+  }, 'admin');
   r.post('/admin/notify/test', async () => telegram('Donna here: messages to you are working.'), 'admin');
 
   // ---- agents + tick -------------------------------------------------------------------------------------------------

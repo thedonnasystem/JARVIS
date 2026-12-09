@@ -392,7 +392,10 @@ module.exports = (r, ctx) => {
   async function tick() {
     if (!(await ctx.settings(OFFICE))) return { skipped: 'no Donna business' };
     const s = await state(); const out = {};
+    // Nothing works on its own until the owner presses Launch in HQ (health + backup always run).
+    const launched = !!(s.flags || {}).launched;
     for (const a of AGENTS) {
+      if (!launched && !['health', 'backup'].includes(a)) continue;
       const last = (s.last_run || {})[a];
       if (a === 'briefing' && L.localParts(ctx.now()).hm < '06:30') continue;
       if (last && Date.parse(ctx.now()) - Date.parse(last) < CADENCE_MIN[a] * 60000) continue;
@@ -407,7 +410,7 @@ module.exports = (r, ctx) => {
     const yday = new Date(Date.parse(ctx.now()) - 864e5).toISOString().slice(0, 10);
     const [brief] = await store.find(OFFICE, 'briefs', {}, { limit: 1 });
     return {
-      sending_mode: st.sending.mode, auto_kinds: st.sending.auto_kinds, budget_cents: st.budget.daily_cents,
+      launched: !!(((await state()).flags || {}).launched), sending_mode: st.sending.mode, auto_kinds: st.sending.auto_kinds, budget_cents: st.budget.daily_cents,
       spent_today_cents: await spentToday(), spent_yesterday_cents: (await store.find(OFFICE, 'office_runs', { day: yday }, { limit: 5000 })).filter(x => x.agent !== 'premium_video').reduce((s, x) => s + (x.cost_cents || 0), 0),
       approvals_waiting: (await store.find(OFFICE, 'approvals', { status: { in: ['pending', 'approved_waiting'] } }, { limit: 5000 })).length,
       inbox_open: (await store.find(OFFICE, 'office_inbox', { status: 'open' }, { limit: 5000 })).length,

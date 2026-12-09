@@ -194,6 +194,10 @@ test('manager + billing + briefing + tick', async () => {
     assert.equal((await t.call('POST', '/admin/office/run/billing')).body.reminders, 0, 'one reminder per invoice');
     const b = (await t.call('POST', '/admin/office/run/briefing')).body;
     assert.match(b.brief, /waiting for your OK/);
+    const before = await t.api.ctx.mod.office.tick();
+    assert.ok(!('qualifier' in before) && 'health' in before, 'nothing but health/backup runs before Launch');
+    await t.call('POST', '/admin/office/launch', { on: true });
+    assert.equal((await t.call('GET', '/admin/office')).body.launched, true);
     const ticked = await t.api.ctx.mod.office.tick();
     assert.ok('qualifier' in ticked);
     const again = await t.api.ctx.mod.office.tick();
