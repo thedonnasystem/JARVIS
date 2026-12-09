@@ -24,7 +24,7 @@ module.exports = (r, ctx) => {
   const NEG = 'low quality, blurry, distorted face, extra fingers, deformed hands, static, subtitles, watermark';
   const PLATFORMS = ['instagram', 'facebook', 'youtube', 'tiktok'];
   const DEF = {
-    content: { renderer: 'fal', engine: 'omnihuman', premium_daily_cents: 500, posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
+    content: { renderer: 'fal', engine: 'hero_veo', premium_daily_cents: 500, posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
     persona: { name: 'Donna', look: 'a woman with long burgundy hair, glasses, a black blazer with gold trim, in a modern office, natural light, looking at the camera, speaking', image_media_id: null, voice: { provider: 'kokoro', voice_id: 'af_heart' } },
   };
   const fetchImpl = (...a) => ctx.integrations.fetch(...a);
@@ -193,10 +193,13 @@ module.exports = (r, ctx) => {
   //   image_dialogue: her photo + the line in the prompt -> the model speaks it with its own voice (very realistic, voice can vary)
   const ENGINES = {
     omnihuman: { label: 'OmniHuman 1.5 (her voice, lip-sync)', kind: 'image_audio', model: 'fal-ai/bytedance/omnihuman/v1.5', words: 20, cents_per_sec: 16 },
-    veo_fast:  { label: 'Veo 3.1 Fast (own voice)', kind: 'image_dialogue', model: 'fal-ai/veo3.1/fast/image-to-video', words: 18, cents_per_sec: 15, secs: 8 },
-    veo:       { label: 'Veo 3.1 (own voice, top quality)', kind: 'image_dialogue', model: 'fal-ai/veo3.1/image-to-video', words: 18, cents_per_sec: 40, secs: 8 },
+    veo_fast:  { label: 'Veo 3.1 Fast (own voice)', own_voice: true, kind: 'image_dialogue', model: 'fal-ai/veo3.1/fast/image-to-video', words: 18, cents_per_sec: 15, secs: 8 },
+    veo:       { label: 'Veo 3.1 (own voice, top quality)', own_voice: true, kind: 'image_dialogue', model: 'fal-ai/veo3.1/image-to-video', words: 18, cents_per_sec: 40, secs: 8 },
     // Higgsfield Speak: her photo + her voice (WAV) -> talking video, clips of 5/10/15 s. Price per second isn't published
     // outside the Higgsfield console, so the estimate is set by HF_SPEAK_CENTS_PER_SEC (default 15) and shown as an estimate.
+    // Most realistic AND consistent: a top video model films the shot from her photo (no sound), then Sync lip-syncs it
+    // to her own ElevenLabs voice. Same face, same voice, every video.
+    hero_veo:  { label: 'Hero: Veo 3.1 Fast shot + Sync lip-sync (her voice)', kind: 'image_video_lipsync', model: 'fal-ai/veo3.1/fast/image-to-video', sync_model: 'fal-ai/sync-lipsync/v2/pro', words: 18, cents_per_sec: 10, sync_cents_per_sec: 8.4 },
     hf_speak:  { label: 'Higgsfield Speak (her voice)', provider: 'higgsfield', kind: 'image_audio', wav: true, model: '/v1/speak/higgsfield', words: 34, cents_per_sec: 15 },
   };
   const HF = 'https://api.higgsfield.ai';
@@ -209,7 +212,7 @@ module.exports = (r, ctx) => {
     const b = fs.readFileSync(out); fs.rmSync(dir, { recursive: true, force: true }); return b;
   }
   async function falKey() { const c = await ctx.integrations.connected(OFFICE, 'fal'); return c ? c.api_key : null; }
-  function engineFor(st, name) { const e = ENGINES[name || st.content.engine || 'omnihuman'] || ENGINES.omnihuman; const model = (st.content.engine_models || {})[name || st.content.engine] || e.model; return { ...e, name: name || st.content.engine || 'omnihuman', model }; }
+  function engineFor(st, name) { const n = name || st.content.engine || 'hero_veo'; const e = ENGINES[n] || ENGINES.hero_veo; const model = (st.content.engine_models || {})[n] || e.model; return { ...e, name: ENGINES[n] ? n : 'hero_veo', model }; }
   async function falSubmit(key, model, input) {
     const b = await j(await fetchImpl(`https://queue.fal.run/${model}`, { method: 'POST', headers: { authorization: 'Key ' + key, 'content-type': 'application/json' }, body: JSON.stringify(input) }));
     if (!b.request_id || !b.status_url || !b.response_url) throw new Error('fal gave no request id');
@@ -237,6 +240,12 @@ module.exports = (r, ctx) => {
             if (s.status !== 'COMPLETED') continue;
             const out = await j(await fetchImpl(jb.response_url, { headers: { authorization: 'Key ' + key } }));
             url = (out.video && out.video.url) || (out.data && out.data.video && out.data.video.url);
+            if (jb.stage === 'video') {
+              // shot is filmed: now lip-sync it to her voice
+              if (!url) throw new Error('the video model returned no video');
+              Object.assign(jb, await falSubmit(key, jb.sync_model, { video_url: url, audio_url: jb.audio_url, sync_mode: 'cut_off' }), { stage: 'sync' });
+              continue;
+            }
           }
           if (!url) throw new Error('the video model returned no video');
           const vr = await fetchImpl(url); if (!vr.ok) throw new Error('could not download a shot');
@@ -261,7 +270,7 @@ module.exports = (r, ctx) => {
         const e = engineFor(st, post.engine);
         if (!st.persona.image_media_id) throw new Error('character image missing');
         const imgUrl = publicUrl(st.persona.image_media_id, 24 * 3600);
-        const jobs = []; let secs = 0;
+        const jobs = []; let secs = 0, syncSecs = 0;
         for (const text of chunks(post.script, e.words)) {
           let input;
           if (e.provider === 'higgsfield') {
@@ -278,6 +287,16 @@ module.exports = (r, ctx) => {
             jobs.push({ provider: 'higgsfield', request_id: b.id, done: false });
             continue;
           }
+          if (e.kind === 'image_video_lipsync') {
+            const v = await speak(text, st.persona.voice);
+            const am = await putMedia(v.buf, v.mime, 'voice ' + post.id);
+            const shot = v.seconds <= 3.8 ? 4 : v.seconds <= 5.8 ? 6 : 8;
+            secs += shot; syncSecs += v.seconds;
+            const sub = await falSubmit(key, e.model, { image_url: imgUrl, aspect_ratio: '9:16', duration: `${shot}s`, generate_audio: false, resolution: '1080p',
+              prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical selfie UGC video, handheld phone, natural light, real skin texture. She talks to the camera naturally with expressive face and light hand gestures, as if speaking. No captions, no text, no music.`.slice(0, 2000) });
+            jobs.push({ ...sub, stage: 'video', sync_model: e.sync_model, audio_url: publicUrl(am, 24 * 3600), done: false });
+            continue;
+          }
           if (e.kind === 'image_audio') {
             const v = await speak(text, st.persona.voice);
             const am = await putMedia(v.buf, v.mime, 'voice ' + post.id);
@@ -290,7 +309,7 @@ module.exports = (r, ctx) => {
           }
           jobs.push({ ...(await falSubmit(key, e.model, input)), done: false });
         }
-        const cost = Math.round(secs * e.cents_per_sec);
+        const cost = Math.round(secs * e.cents_per_sec + syncSecs * (e.sync_cents_per_sec || 0));
         await store.insert(OFFICE, 'office_runs', { agent: 'premium_video', day: ctx.now().slice(0, 10), cost_cents: cost, status: 'ok', summary: `${e.name} ${post.id}` });
         await store.update(OFFICE, 'posts', post.id, { status: 'rendering', mode: 'fal', engine: e.name, jobs, est_cost_cents: cost, submitted_at: ctx.now(), error: null });
         started++;
@@ -521,7 +540,8 @@ module.exports = (r, ctx) => {
     const haveFal = !!(await falKey()), haveHf = !!(await hfCreds());
     if (!haveFal && !haveHf) throw new L.HttpError(503, 'Connect fal.ai (FAL_KEY) or Higgsfield (HF_CREDENTIALS) first');
     if (!st.persona.image_media_id) throw L.bad('upload her character image first');
-    const engines = (body.engines && body.engines.length ? body.engines : Object.keys(ENGINES)).filter(e => ENGINES[e] && ((ENGINES[e].provider === 'higgsfield') ? haveHf : haveFal));
+    // consistent voice is a must (owner, Dec 8): engines that invent their own voice only run when asked for by name
+    const engines = (body.engines && body.engines.length ? body.engines : Object.keys(ENGINES).filter(k => !ENGINES[k].own_voice)).filter(e => ENGINES[e] && ((ENGINES[e].provider === 'higgsfield') ? haveHf : haveFal));
     const script = L.str(body.script, 400) || "Your phone rang at nine last night. Nobody picked up. That customer booked with someone else. I'm Donna, and I answer every call, day or night.";
     const made = [];
     for (const e of engines) made.push(await store.insert(OFFICE, 'posts', { hook: 'Engine test: ' + ENGINES[e].label, script, caption: '', hashtags: [], scene: 'modern office', engine: e, bakeoff: true, status: 'queued_render', day: ctx.now().slice(0, 10), tries: 0 }));
