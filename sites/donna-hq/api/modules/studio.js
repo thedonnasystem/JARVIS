@@ -709,6 +709,19 @@ module.exports = (r, ctx) => {
     return options;
   }, 'admin');
   r.get('/admin/studio/voices', async () => store.find(OFFICE, 'voice_options', {}, { limit: 30 }), 'admin');
+  // Use a voice already saved in the owner's ElevenLabs account, by its name (e.g. "DONNA").
+  r.post('/admin/studio/voices/use', async ({ body }) => {
+    L.need(body, 'name');
+    const c = await ctx.integrations.connected(OFFICE, 'elevenlabs'); if (!c) throw new L.HttpError(503, 'Connect ElevenLabs first');
+    const list = await j(await fetchImpl('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': c.api_key } }));
+    const want = String(body.name).trim().toLowerCase();
+    const v = (list.voices || []).find(x => String(x.name).trim().toLowerCase() === want) || (list.voices || []).find(x => String(x.name).toLowerCase().includes(want));
+    if (!v) throw L.notFound(`no voice called "${body.name}" in your ElevenLabs account`);
+    const st = await settings();
+    await save({ persona: { ...st.persona, voice: { provider: 'elevenlabs', voice_id: v.voice_id, name: v.name } } });
+    await ctx.officeRemember('fact', `Donna's voice is the owner's ElevenLabs voice "${v.name}" (set ${ctx.now().slice(0, 10)}).`, { topic: 'content', source: 'owner' });
+    return { voice_id: v.voice_id, name: v.name };
+  }, 'admin');
   r.post('/admin/studio/voices/choose', async ({ body }) => {
     const st = await settings();
     if (body.kokoro) { await save({ persona: { ...st.persona, voice: { provider: 'kokoro', voice_id: L.str(body.kokoro, 40) } } }); return settings(); }
