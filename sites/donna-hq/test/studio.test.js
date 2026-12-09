@@ -33,6 +33,9 @@ function world(mode = 's2v') {
       if (url.includes('/history/')) { const id = url.split('/history/')[1]; return reply({ [id]: { status: { status_str: 'success' }, outputs: { 15: { videos: [{ filename: id + '.mp4', subfolder: 'video', type: 'output' }] } } } }); }
       if (url.includes('/view?')) return reply(null, 200, CHUNK);
     }
+    if (url === 'https://api.higgsfield.ai/v1/speak/higgsfield') { assert.equal(opt.headers['hf-api-key'], 'kid'); const p = JSON.parse(opt.body).params; assert.equal(p.input_image.type, 'image_url'); assert.match(p.input_audio.audio_url, /\/api\/public\/media\//); assert.ok([5, 10, 15].includes(p.duration)); return reply({ id: 'js' + calls.length, jobs: [{ status: 'queued' }] }); }
+    if (url.startsWith('https://api.higgsfield.ai/v1/job-sets/')) return reply({ jobs: [{ status: 'completed', results: { raw: { url: 'https://hf.cdn/v.mp4' } } }] });
+    if (url === 'https://hf.cdn/v.mp4') return reply(null, 200, CHUNK);
     if (url.startsWith('https://queue.fal.run/') && opt.method === 'POST') { const id = 'r' + calls.length; const b = JSON.parse(opt.body); assert.match(b.image_url, /\/api\/public\/media\//); return reply({ request_id: id, status_url: `https://queue.fal.run/x/requests/${id}/status`, response_url: `https://queue.fal.run/x/requests/${id}` }); }
     if (url.startsWith('https://queue.fal.run/') && url.endsWith('/status')) return reply({ status: 'COMPLETED' });
     if (url.startsWith('https://queue.fal.run/')) return reply({ video: { url: 'https://fal.media/v.mp4' } });
@@ -211,5 +214,22 @@ test('fal engines: side-by-side test, then OmniHuman with her own voice and Veo 
     assert.equal(real.engine, 'veo_fast', JSON.stringify([real.status, real.error, real.mode]));
     const [a] = (await t.call('GET', '/admin/office/approvals?status=pending')).body;
     assert.equal(a && a.kind, 'content_post', JSON.stringify([real.status, real.error]));
+  } finally { await t.close(); }
+});
+
+test('Higgsfield Speak: her photo + her voice as WAV -> talking video, joins the side-by-side test', async () => {
+  const t = await boot({ HF_CREDENTIALS: 'kid:ksecret', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
+  try {
+    await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
+    const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
+    await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[0].id });
+    const b = (await t.call('POST', '/admin/studio/bakeoff', {})).body;
+    assert.deepEqual(b.queued.map(x => x.engine), ['hf_speak'], 'only engines whose service is connected');
+    await t.call('POST', '/admin/office/run/renderer'); await t.call('POST', '/admin/office/run/renderer');
+    const [p] = (await t.call('GET', '/admin/studio/posts')).body;
+    assert.equal(p.status, 'test_ready', JSON.stringify([p.status, p.error])); assert.ok(p.media_id);
+    const voice = (await t.api.ctx.store.find('donna', 'media', {})).find(m => m.mime === 'audio/wav');
+    assert.ok(voice, 'voice sent as WAV');
+    assert.equal((await t.call('GET', '/admin/studio')).body.higgsfield.connected, true);
   } finally { await t.close(); }
 });

@@ -93,7 +93,7 @@ module.exports = (r, ctx) => {
       const j = await res.json(); const ends = ((j.alignment || {}).character_end_times_seconds) || [];
       return { buf: Buffer.from(j.audio_base64, 'base64'), mime: 'audio/mpeg', seconds: ends.length ? ends[ends.length - 1] : text.split(/\s+/).length / 2.6 };
     }
-    const w = await worker(); if (!w) throw new Error('studio worker not connected');
+    const w = await worker(); if (!w) throw new Error("Donna has no voice yet: connect ElevenLabs and pick her voice in Content (the free voice needs the GPU worker)");
     const res = await fetchImpl(w.base + '/fz/tts', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ text, voice: voice.voice_id || 'af_heart' }) });
     if (!res.ok) throw new Error('worker voice refused ' + res.status);
     const buf = Buffer.from(await res.arrayBuffer());
@@ -195,7 +195,19 @@ module.exports = (r, ctx) => {
     omnihuman: { label: 'OmniHuman 1.5 (her voice, lip-sync)', kind: 'image_audio', model: 'fal-ai/bytedance/omnihuman/v1.5', words: 20, cents_per_sec: 16 },
     veo_fast:  { label: 'Veo 3.1 Fast (own voice)', kind: 'image_dialogue', model: 'fal-ai/veo3.1/fast/image-to-video', words: 18, cents_per_sec: 15, secs: 8 },
     veo:       { label: 'Veo 3.1 (own voice, top quality)', kind: 'image_dialogue', model: 'fal-ai/veo3.1/image-to-video', words: 18, cents_per_sec: 40, secs: 8 },
+    // Higgsfield Speak: her photo + her voice (WAV) -> talking video, clips of 5/10/15 s. Price per second isn't published
+    // outside the Higgsfield console, so the estimate is set by HF_SPEAK_CENTS_PER_SEC (default 15) and shown as an estimate.
+    hf_speak:  { label: 'Higgsfield Speak (her voice)', provider: 'higgsfield', kind: 'image_audio', wav: true, model: '/v1/speak/higgsfield', words: 34, cents_per_sec: 15 },
   };
+  const HF = 'https://api.higgsfield.ai';
+  async function hfCreds() { const c = await ctx.integrations.connected(OFFICE, 'higgsfield'); if (!c || !String(c.credentials).includes(':')) return null; const [id, secret] = String(c.credentials).split(':'); return { 'hf-api-key': id, 'hf-secret': secret, 'content-type': 'application/json' }; }
+  async function toWav(buf) {
+    const bin = ffmpegPath(); if (!bin) throw new Error('ffmpeg not installed: cannot make WAV audio');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-wav-')); const a = path.join(dir, 'in.audio'), out = path.join(dir, 'out.wav');
+    fs.writeFileSync(a, buf);
+    await new Promise((res, rej) => execFile(bin, ['-y', '-i', a, '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', out], { timeout: 60000 }, e => (e ? rej(new Error('audio conversion failed')) : res())));
+    const b = fs.readFileSync(out); fs.rmSync(dir, { recursive: true, force: true }); return b;
+  }
   async function falKey() { const c = await ctx.integrations.connected(OFFICE, 'fal'); return c ? c.api_key : null; }
   function engineFor(st, name) { const e = ENGINES[name || st.content.engine || 'omnihuman'] || ENGINES.omnihuman; const model = (st.content.engine_models || {})[name || st.content.engine] || e.model; return { ...e, name: name || st.content.engine || 'omnihuman', model }; }
   async function falSubmit(key, model, input) {
@@ -205,16 +217,27 @@ module.exports = (r, ctx) => {
   }
   async function renderFal(key, st) {
     let started = 0, finished = 0;
+    const hf = await hfCreds();
     for (const post of await store.find(OFFICE, 'posts', { status: 'rendering', mode: 'fal' }, { limit: 10 })) {
       try {
         const jobs = post.jobs || [];
         for (const jb of jobs) {
           if (jb.done) continue;
-          const s = await j(await fetchImpl(jb.status_url, { headers: { authorization: 'Key ' + key } }));
-          if (['FAILED', 'ERROR'].includes(s.status)) throw new Error('the video model failed on a shot');
-          if (s.status !== 'COMPLETED') continue;
-          const out = await j(await fetchImpl(jb.response_url, { headers: { authorization: 'Key ' + key } }));
-          const url = (out.video && out.video.url) || (out.data && out.data.video && out.data.video.url);
+          let url;
+          if (jb.provider === 'higgsfield') {
+            if (!hf) throw new Error('Higgsfield not connected');
+            const js = await j(await fetchImpl(`${HF}/v1/job-sets/${encodeURIComponent(jb.request_id)}`, { headers: hf }));
+            const job = (js.jobs || [])[0] || {};
+            if (['failed', 'nsfw', 'canceled'].includes(job.status)) throw new Error('Higgsfield could not make a shot (' + job.status + ')');
+            if (job.status !== 'completed') continue;
+            url = ((job.results || {}).raw || {}).url;
+          } else {
+            const s = await j(await fetchImpl(jb.status_url, { headers: { authorization: 'Key ' + key } }));
+            if (['FAILED', 'ERROR'].includes(s.status)) throw new Error('the video model failed on a shot');
+            if (s.status !== 'COMPLETED') continue;
+            const out = await j(await fetchImpl(jb.response_url, { headers: { authorization: 'Key ' + key } }));
+            url = (out.video && out.video.url) || (out.data && out.data.video && out.data.video.url);
+          }
           if (!url) throw new Error('the video model returned no video');
           const vr = await fetchImpl(url); if (!vr.ok) throw new Error('could not download a shot');
           jb.media_id = await putMedia(Buffer.from(await vr.arrayBuffer()), 'video/mp4', `shot of ${post.id}`); jb.done = true;
@@ -241,6 +264,20 @@ module.exports = (r, ctx) => {
         const jobs = []; let secs = 0;
         for (const text of chunks(post.script, e.words)) {
           let input;
+          if (e.provider === 'higgsfield') {
+            if (!hf) throw new Error('Higgsfield not connected (HF_CREDENTIALS = KEY_ID:KEY_SECRET)');
+            const v = await speak(text, st.persona.voice);
+            const wav = await toWav(v.buf);
+            const am = await putMedia(wav, 'audio/wav', 'voice ' + post.id);
+            secs += v.seconds;
+            const duration = v.seconds <= 5 ? 5 : v.seconds <= 10 ? 10 : 15;
+            const b = await j(await fetchImpl(HF + e.model, { method: 'POST', headers: hf, body: JSON.stringify({ params: {
+              input_image: { type: 'image_url', image_url: imgUrl }, input_audio: { type: 'audio_url', audio_url: publicUrl(am, 24 * 3600) },
+              prompt: `Candid UGC selfie video, natural, confident and warm. ${post.scene || ''}`.slice(0, 500), quality: 'high', duration } }) }));
+            if (!b.id) throw new Error('Higgsfield gave no job id');
+            jobs.push({ provider: 'higgsfield', request_id: b.id, done: false });
+            continue;
+          }
           if (e.kind === 'image_audio') {
             const v = await speak(text, st.persona.voice);
             const am = await putMedia(v.buf, v.mime, 'voice ' + post.id);
@@ -264,7 +301,7 @@ module.exports = (r, ctx) => {
 
   async function renderQueue() {
     const st0 = await settings();
-    if (st0.content.renderer === 'fal') { const k = await falKey(); if (k) return renderFal(k, st0); }
+    if (st0.content.renderer === 'fal') { const k = await falKey(); if (k || (await hfCreds())) return renderFal(k, st0); }
     const h = st0.content.renderer === 'premium' ? await heygen() : null;
     if (h) return renderPremium(h, st0);
     const w = await worker(); if (!w) return { skipped: 'no video maker connected (HeyGen or the GPU worker)' };
@@ -428,7 +465,7 @@ module.exports = (r, ctx) => {
     const conn = await connectedPlatforms();
     const voiceOk = st.persona.voice.provider === 'elevenlabs' ? !!(await ctx.integrations.connected(OFFICE, 'elevenlabs')) : true;
     const w = await worker(); const health = await workerHealth();
-    return { ...st, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, { label: e.label, cents_per_sec: e.cents_per_sec }])), fal: { connected: !!(await falKey()) }, premium: { connected: !!(await heygen()), spent_today_cents: await premiumSpentToday(), cents_per_min: hgCentsPerMin() }, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
+    return { ...st, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, { label: e.label, cents_per_sec: e.cents_per_sec }])), fal: { connected: !!(await falKey()) }, higgsfield: { connected: !!(await hfCreds()) }, premium: { connected: !!(await heygen()), spent_today_cents: await premiumSpentToday(), cents_per_min: hgCentsPerMin() }, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
       counts: ['queued_render', 'rendering', 'waiting_approval', 'published', 'failed'].reduce((m, s) => ({ ...m, [s]: posts.filter(x => x.status === s).length }), {}) };
   }, 'admin');
   r.patch('/admin/studio/settings', async ({ body }) => {
@@ -481,9 +518,10 @@ module.exports = (r, ctx) => {
   // Side-by-side test: the same script rendered by each engine, so the owner picks with his own eyes.
   r.post('/admin/studio/bakeoff', async ({ body }) => {
     const st = await settings();
-    if (!(await falKey())) throw new L.HttpError(503, 'Connect fal.ai first (FAL_KEY)');
+    const haveFal = !!(await falKey()), haveHf = !!(await hfCreds());
+    if (!haveFal && !haveHf) throw new L.HttpError(503, 'Connect fal.ai (FAL_KEY) or Higgsfield (HF_CREDENTIALS) first');
     if (!st.persona.image_media_id) throw L.bad('upload her character image first');
-    const engines = (body.engines && body.engines.length ? body.engines : Object.keys(ENGINES)).filter(e => ENGINES[e]);
+    const engines = (body.engines && body.engines.length ? body.engines : Object.keys(ENGINES)).filter(e => ENGINES[e] && ((ENGINES[e].provider === 'higgsfield') ? haveHf : haveFal));
     const script = L.str(body.script, 400) || "Your phone rang at nine last night. Nobody picked up. That customer booked with someone else. I'm Donna, and I answer every call, day or night.";
     const made = [];
     for (const e of engines) made.push(await store.insert(OFFICE, 'posts', { hook: 'Engine test: ' + ENGINES[e].label, script, caption: '', hashtags: [], scene: 'modern office', engine: e, bakeoff: true, status: 'queued_render', day: ctx.now().slice(0, 10), tries: 0 }));
