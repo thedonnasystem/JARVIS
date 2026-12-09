@@ -548,14 +548,15 @@ module.exports = (r, ctx) => {
       tallCache.set(id, nid); return nid;
     } catch { return id; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
+  ctx.studioVertical = (buf, info) => vertical(buf, info);   // for tests
   async function vertical(buf, info = {}) {
     const bin = ffmpegPath(); if (!bin || !buf) { info.format = 'unchecked (no ffmpeg)'; return buf; }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-916-'));
     const v = path.join(dir, 'v.mp4'), out = path.join(dir, 'out.mp4');
     try {
       fs.writeFileSync(v, buf);
-      const info = await new Promise(res => execFile(bin, ['-hide_banner', '-i', v], { timeout: 30000 }, (e, so, se) => res(String(se || ''))));
-      const m = /Video:.*?\b(\d{2,5})x(\d{2,5})\b/.exec(info);
+      const probe = await new Promise(res => execFile(bin, ['-hide_banner', '-i', v], { timeout: 30000 }, (e, so, se) => res(String(se || ''))));
+      const m = /Video:.*?\b(\d{2,5})x(\d{2,5})\b/.exec(probe);
       if (!m) { info.format = 'unknown size'; return buf; }
       const w = +m[1], h = +m[2];
       if (Math.abs(w / h - 9 / 16) < 0.02) { info.format = `${w}x${h} (already 9:16)`; return buf; }
