@@ -24,7 +24,7 @@ module.exports = (r, ctx) => {
   const NEG = 'low quality, blurry, distorted face, extra fingers, deformed hands, static, subtitles, watermark';
   const PLATFORMS = ['instagram', 'facebook', 'youtube', 'tiktok'];
   const DEF = {
-    content: { renderer: 'fal', engine: 'hero_veo', premium_daily_cents: 500, posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
+    content: { renderer: 'auto', engine: 'hero_veo', monthly_cents: 25000, mix: [{ engine: 'heygen', per_day: 2 }, { engine: 'hero_veo', every_days: 2 }], warmup_until: null, premium_daily_cents: 0, posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
     persona: { name: 'Donna', look: 'a woman with long burgundy hair, glasses, a black blazer with gold trim, in a modern office, natural light, looking at the camera, speaking', image_media_id: null, voice: { provider: 'kokoro', voice_id: 'af_heart' } },
   };
   const fetchImpl = (...a) => ctx.integrations.fetch(...a);
@@ -119,29 +119,43 @@ module.exports = (r, ctx) => {
   }
 
   // ---- writing posts ----------------------------------------------------------------------------------------------
-  async function writePosts(n, idea) {
+  async function writePosts(n, idea, engine = null) {
     const st = await settings(); const c = st.content, p = st.persona;
-    const recent = (await store.find(OFFICE, 'posts', {}, { limit: 20 })).map(x => `- ${x.hook}`).join('\n');
+    const recentPosts = await store.find(OFFICE, 'posts', {}, { limit: 20 });
+    const recent = recentPosts.map(x => `- ${x.hook}`).join('\n');
+    const recentScenes = recentPosts.map(x => x.scene).filter(Boolean).slice(0, 15).map(s => `- ${s}`).join('\n');
     const res = await ctx.officeThink('creator',
       `You are ${p.name}, the AI front desk of Donna.AI, and you make short vertical videos of yourself talking to camera for local business owners (UGC style: natural, direct, scroll-stopping first line). Tone: ${c.tone}.\nRules: speak as an AI (never pretend to be a human employee), no fake stats, no fake testimonials, no made-up client names, no prices unless they are in memory, one idea per video, end with a soft call to action (e.g. "follow for more" or "link in bio").\nMemory (follow it):\n${await ctx.officeRecall('content video post ' + c.pillars.join(' '), 25)}`,
-      `Write ${n} video${n > 1 ? 's' : ''}${idea ? ` about: ${idea}` : ` across these pillars: ${c.pillars.join('; ')}`}. Each script is ${Math.round(c.seconds * 2.4)}-${Math.round(c.seconds * 2.8)} words (about ${c.seconds} seconds spoken), short sentences.\nAvoid repeating these recent hooks:\n${recent || 'none'}\nReturn ONLY JSON: [{"pillar":"","hook":"first line, max 10 words","script":"full spoken words including the hook","caption":"post caption, 1-3 short lines","hashtags":["5-8 tags without #"],"scene":"short visual note: setting, mood, gesture"}]`, 2500);
+      `Write ${n} video${n > 1 ? 's' : ''}${idea ? ` about: ${idea}` : ` across these pillars: ${c.pillars.join('; ')}`}. Each script is ${Math.round(c.seconds * 2.4)}-${Math.round(c.seconds * 2.8)} words (about ${c.seconds} seconds spoken), short sentences.\nAvoid repeating these recent hooks:\n${recent || 'none'}\nEvery video needs a NEW scene for her (a different place, outfit or setting each time, believable for a sharp professional woman filming herself on her phone). Don't reuse these recent scenes:\n${recentScenes || 'none'}\nVary the hook style across videos (question, bold claim, mini story, myth-bust, how-to) so we learn what works.\nReturn ONLY JSON: [{"pillar":"","hook_type":"question|bold_claim|story|myth|how_to","hook":"first line, max 10 words","script":"full spoken words including the hook","caption":"post caption, 1-3 short lines","hashtags":["5-8 tags without #"],"scene":"the new scene: place, outfit, lighting, what she's doing (one sentence)"}]`, 2500);
     if (!res.ok) return { error: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error };
     const raw = res.text.match(/\[[\s\S]*\]/); let list = []; try { list = JSON.parse(raw ? raw[0] : '[]'); } catch { list = []; }
     const made = [];
     for (const x of list.slice(0, n)) {
       if (!x.script || !x.hook) continue;
-      made.push(await store.insert(OFFICE, 'posts', { pillar: L.str(x.pillar, 80), hook: L.str(x.hook, 120), script: L.str(x.script, 1200), caption: L.str(x.caption, 1500), hashtags: (x.hashtags || []).map(h => String(h).replace(/^#/, '').replace(/\s+/g, '')).filter(Boolean).slice(0, 10), scene: L.str(x.scene, 300), status: 'queued_render', day: ctx.now().slice(0, 10), tries: 0 }));
+      made.push(await store.insert(OFFICE, 'posts', { pillar: L.str(x.pillar, 80), hook: L.str(x.hook, 120), script: L.str(x.script, 1200), caption: L.str(x.caption, 1500), hashtags: (x.hashtags || []).map(h => String(h).replace(/^#/, '').replace(/\s+/g, '')).filter(Boolean).slice(0, 10), scene: L.str(x.scene, 300), hook_type: L.str(x.hook_type, 30) || null, engine: engine || null, warmup: await inWarmup(), words: String(x.script).split(/\s+/).length, status: 'queued_render', day: ctx.now().slice(0, 10), tries: 0 }));
     }
     return { written: made.length, posts: made.map(x => x.id) };
   }
+  // The mix (owner, Dec 8): 2 cheap videos every day + 1 expensive "hero" video every second day, for a 30-day warm-up
+  // that measures what gets attention. Each mix line: { engine, per_day } or { engine, every_days }.
+  async function inWarmup() { const st = await settings(); return !!(st.content.warmup_until && ctx.now().slice(0, 10) <= st.content.warmup_until); }
   async function createPosts() {
     const st = await settings();
     if (!st.persona.image_media_id) return { skipped: 'no Donna character image yet (Content > Donna\'s look)' };
     const today = ctx.now().slice(0, 10);
-    const have = (await store.find(OFFICE, 'posts', { day: today }, { limit: 100 })).filter(p => !p.bakeoff).length;
-    const need = Math.max(0, (st.content.posts_per_day || 2) - have);
-    if (!need) return { skipped: 'today\'s posts already written' };
-    return writePosts(need);
+    if (!st.content.warmup_until) { const d = new Date(Date.parse(ctx.now()) + 30 * 864e5).toISOString().slice(0, 10); const c = { ...st.content, warmup_until: d }; await save({ content: c }); st.content = c; }
+    const posts = (await store.find(OFFICE, 'posts', {}, { limit: 2000 })).filter(p => !p.bakeoff);
+    const mix = Array.isArray(st.content.mix) && st.content.mix.length ? st.content.mix : [{ engine: st.content.engine || 'hero_veo', per_day: st.content.posts_per_day || 2 }];
+    const out = [];
+    for (const m of mix) {
+      if (!ENGINES[m.engine]) continue;
+      const mine = posts.filter(p => p.engine === m.engine);
+      let need = 0;
+      if (m.per_day) need = Math.max(0, m.per_day - mine.filter(p => p.day === today).length);
+      else if (m.every_days) { const last = mine.map(p => p.day).sort().pop(); need = !last || (Date.parse(today) - Date.parse(last)) / 864e5 >= m.every_days ? 1 : 0; }
+      if (need) out.push({ engine: m.engine, ...(await writePosts(need, null, m.engine)) });
+    }
+    return out.length ? { planned: out } : { skipped: 'today\'s videos are already written' };
   }
 
   // ---- rendering (one step per tick, never blocks: voice+submit, then poll) -----------------------------------------
@@ -150,6 +164,17 @@ module.exports = (r, ctx) => {
   const HG = 'https://api.heygen.com';
   const hgCentsPerMin = () => L.num(ctx.env.HEYGEN_CENTS_PER_MIN, 231);
   async function heygen() { const c = await ctx.integrations.connected(OFFICE, 'heygen'); return c ? { 'X-Api-Key': c.api_key, 'content-type': 'application/json' } : null; }
+  const CONTENT_AGENTS = ['premium_video', 'scene_image'];
+  async function contentSpentMonth() { const m = ctx.now().slice(0, 7); return (await store.find(OFFICE, 'office_runs', {}, { limit: 20000 })).filter(x => CONTENT_AGENTS.includes(x.agent) && String(x.day || '').startsWith(m)).reduce((s, x) => s + (x.cost_cents || 0), 0); }
+  // Can we spend `cents` more today? Monthly cap, paced: today may use (what's left) / (days left), plus 2 days' slack.
+  async function contentBudgetOk(cents, st) {
+    const cap = L.num(st.content.monthly_cents, 25000); if (!cap) return { ok: true };
+    const spent = await contentSpentMonth(); if (spent + cents > cap) return { ok: false, why: `monthly content budget reached ($${(spent / 100).toFixed(2)} of $${(cap / 100).toFixed(0)})` };
+    const d = new Date(ctx.now()); const dim = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate(); const left = dim - d.getUTCDate() + 1;
+    const today = (await store.find(OFFICE, 'office_runs', { day: ctx.now().slice(0, 10) }, { limit: 2000 })).filter(x => CONTENT_AGENTS.includes(x.agent)).reduce((s, x) => s + (x.cost_cents || 0), 0);
+    const allowance = ((cap - spent + today) / left) * 3;
+    return today + cents <= allowance ? { ok: true } : { ok: false, why: 'pacing: today\'s share of the monthly content budget is used' };
+  }
   async function premiumSpentToday() { return (await store.find(OFFICE, 'office_runs', { agent: 'premium_video', day: ctx.now().slice(0, 10) }, { limit: 1000 })).reduce((s, x) => s + (x.cost_cents || 0), 0); }
   async function renderPremium(h, st) {
     let started = 0, finished = 0;
@@ -200,10 +225,29 @@ module.exports = (r, ctx) => {
     // Most realistic AND consistent: a top video model films the shot from her photo (no sound), then Sync lip-syncs it
     // to her own ElevenLabs voice. Same face, same voice, every video.
     hero_veo:  { label: 'Hero: Veo 3.1 Fast shot + Sync lip-sync (her voice)', kind: 'image_video_lipsync', model: 'fal-ai/veo3.1/fast/image-to-video', sync_model: 'fal-ai/sync-lipsync/v2/pro', words: 18, cents_per_sec: 10, sync_cents_per_sec: 8.4 },
+    heygen:    { label: 'HeyGen Avatar IV (her voice, cheapest)', provider: 'heygen', kind: 'image_audio', words: 60, cents_per_sec: 3.85 },
     hf_speak:  { label: 'Higgsfield Speak (her voice)', provider: 'higgsfield', kind: 'image_audio', wav: true, model: '/v1/speak/higgsfield', words: 34, cents_per_sec: 15 },
   };
   const HF = 'https://api.higgsfield.ai';
   async function hfCreds() { const c = await ctx.integrations.connected(OFFICE, 'higgsfield'); if (!c || !String(c.credentials).includes(':')) return null; const [id, secret] = String(c.credentials).split(':'); return { 'hf-api-key': id, 'hf-secret': secret, 'content-type': 'application/json' }; }
+  const ARK = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations';
+  async function ark() { const c = await ctx.integrations.connected(OFFICE, 'byteplus'); return c ? { key: c.api_key, model: c.model || 'seedream-4-5-251128' } : null; }
+  const sceneCents = () => L.num(ctx.env.ARK_IMAGE_CENTS, 4);
+  // One new scene image per video: her base photos as references, the writer's scene as the prompt. Cached on the post.
+  async function postImage(post, st) {
+    if (post.scene_media_id) return post.scene_media_id;
+    const a = await ark(); const base = (st.persona.base_media_ids && st.persona.base_media_ids.length ? st.persona.base_media_ids : [st.persona.image_media_id]).filter(Boolean);
+    if (!a || !base.length) return st.persona.image_media_id;
+    const refs = []; for (const id of base.slice(0, 6)) { const m = await getMedia(id); if (m) refs.push(`data:${m.mime};base64,${m.buf.toString('base64')}`); }
+    const b = await j(await fetchImpl(ARK, { method: 'POST', headers: { authorization: 'Bearer ' + a.key, 'content-type': 'application/json' }, body: JSON.stringify({
+      model: a.model, image: refs, size: '1600x2848', response_format: 'b64_json', watermark: false,
+      prompt: `The exact same woman as in the reference photos (same face, same hair, same glasses, same style: ${st.persona.look}). New scene: ${post.scene || 'a modern office'}. Vertical 9:16 smartphone selfie photo, she looks straight into the camera, mouth closed, natural light, real skin texture, candid UGC look, no text.`.slice(0, 2000) }) }));
+    const d = (b.data || [])[0] || {}; if (!d.b64_json) throw new Error('the scene image came back empty');
+    const id = await putMedia(Buffer.from(d.b64_json, 'base64'), 'image/jpeg', 'scene ' + post.id);
+    await store.insert(OFFICE, 'office_runs', { agent: 'scene_image', day: ctx.now().slice(0, 10), cost_cents: sceneCents(), status: 'ok', summary: 'scene ' + post.id });
+    await store.update(OFFICE, 'posts', post.id, { scene_media_id: id });
+    return id;
+  }
   async function toWav(buf) {
     const bin = ffmpegPath(); if (!bin) throw new Error('ffmpeg not installed: cannot make WAV audio');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-wav-')); const a = path.join(dir, 'in.audio'), out = path.join(dir, 'out.wav');
@@ -220,14 +264,21 @@ module.exports = (r, ctx) => {
   }
   async function renderFal(key, st) {
     let started = 0, finished = 0;
-    const hf = await hfCreds();
+    const hf = await hfCreds(); const hg = await heygen();
     for (const post of await store.find(OFFICE, 'posts', { status: 'rendering', mode: 'fal' }, { limit: 10 })) {
       try {
         const jobs = post.jobs || [];
         for (const jb of jobs) {
           if (jb.done) continue;
           let url;
-          if (jb.provider === 'higgsfield') {
+          if (jb.provider === 'heygen') {
+            if (!hg) throw new Error('HeyGen not connected');
+            const b = await j(await fetchImpl(`${HG}/v3/videos/${encodeURIComponent(jb.request_id)}`, { headers: hg }));
+            const d = b.data || b;
+            if (['failed', 'error'].includes(d.status)) throw new Error('HeyGen could not make this video');
+            if (d.status !== 'completed' || !d.video_url) continue;
+            url = d.video_url;
+          } else if (jb.provider === 'higgsfield') {
             if (!hf) throw new Error('Higgsfield not connected');
             const js = await j(await fetchImpl(`${HF}/v1/job-sets/${encodeURIComponent(jb.request_id)}`, { headers: hf }));
             const job = (js.jobs || [])[0] || {};
@@ -269,10 +320,26 @@ module.exports = (r, ctx) => {
         if (cap && (await premiumSpentToday()) >= cap) return { started, finished, stopped: 'daily premium video budget reached' };
         const e = engineFor(st, post.engine);
         if (!st.persona.image_media_id) throw new Error('character image missing');
-        const imgUrl = publicUrl(st.persona.image_media_id, 24 * 3600);
+        const est = Math.round((st.content.seconds || 15) * e.cents_per_sec + (e.sync_cents_per_sec ? (st.content.seconds || 15) * e.sync_cents_per_sec : 0) + sceneCents());
+        const okb = await contentBudgetOk(est, st); if (!okb.ok) return { started, finished, stopped: okb.why };
+        const imageId = await postImage(post, st);
+        const imgUrl = publicUrl(imageId, 24 * 3600);
         const jobs = []; let secs = 0, syncSecs = 0;
         for (const text of chunks(post.script, e.words)) {
           let input;
+          if (e.provider === 'heygen') {
+            if (!hg) throw new Error('HeyGen not connected (HEYGEN_API_KEY)');
+            const img = await getMedia(imageId);
+            const v = await speak(text, st.persona.voice);
+            const am = await putMedia(v.buf, v.mime, 'voice ' + post.id);
+            secs += v.seconds;
+            const b = await j(await fetchImpl(`${HG}/v3/videos`, { method: 'POST', headers: hg, body: JSON.stringify({
+              type: 'image', title: post.hook, image: { type: 'base64', media_type: img.mime, data: img.buf.toString('base64') }, audio_url: publicUrl(am, 24 * 3600),
+              aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium', motion_prompt: `Natural UGC selfie-style delivery to camera${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, light hand gestures.`.slice(0, 500) }) }));
+            const id = (b.data && b.data.video_id) || b.video_id; if (!id) throw new Error('HeyGen gave no video id');
+            jobs.push({ provider: 'heygen', request_id: id, done: false });
+            continue;
+          }
           if (e.provider === 'higgsfield') {
             if (!hf) throw new Error('Higgsfield not connected (HF_CREDENTIALS = KEY_ID:KEY_SECRET)');
             const v = await speak(text, st.persona.voice);
@@ -307,6 +374,7 @@ module.exports = (r, ctx) => {
             input = { image_url: imgUrl, aspect_ratio: '9:16', duration: `${e.secs || 8}s`, generate_audio: true, resolution: '1080p',
               prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical selfie UGC video, handheld phone, natural light, real skin texture. She looks into the camera and says, in a confident warm voice: "${text.replace(/"/g, "'")}" No captions, no music.`.slice(0, 2000) };
           }
+          if (!key) throw new Error('fal.ai not connected (FAL_KEY)');
           jobs.push({ ...(await falSubmit(key, e.model, input)), done: false });
         }
         const cost = Math.round(secs * e.cents_per_sec + syncSecs * (e.sync_cents_per_sec || 0));
@@ -320,7 +388,7 @@ module.exports = (r, ctx) => {
 
   async function renderQueue() {
     const st0 = await settings();
-    if (st0.content.renderer === 'fal') { const k = await falKey(); if (k || (await hfCreds())) return renderFal(k, st0); }
+    if (st0.content.renderer !== 'gpu') { const k = await falKey(); if (k || (await hfCreds()) || (await heygen())) return renderFal(k, st0); }
     const h = st0.content.renderer === 'premium' ? await heygen() : null;
     if (h) return renderPremium(h, st0);
     const w = await worker(); if (!w) return { skipped: 'no video maker connected (HeyGen or the GPU worker)' };
@@ -478,21 +546,95 @@ module.exports = (r, ctx) => {
     return { ok: true, published, partial: Object.keys(errors).length ? 'some platforms failed: ' + JSON.stringify(errors).slice(0, 300) : null };
   };
 
+  // ---- learning: pull each post's numbers, find what works, teach the writer ------------------------------------------
+  async function num(x) { return L.num(x, 0); }
+  async function fetchMetrics(post) {
+    const pub = post.published || {}; const out = {};
+    const meta = await ctx.integrations.creds(OFFICE, 'meta');
+    const v = (arr, name) => { const r = (arr || []).find(x => x.name === name); return r && r.values && r.values[0] ? L.num(r.values[0].value, 0) : 0; };
+    if (pub.instagram && meta.page_token) try {
+      const m = await j(await fetchImpl(`${G}/${pub.instagram}?fields=like_count,comments_count&access_token=${encodeURIComponent(meta.page_token)}`));
+      const ins = await j(await fetchImpl(`${G}/${pub.instagram}/insights?metric=views,reach,saved,shares&access_token=${encodeURIComponent(meta.page_token)}`));
+      out.instagram = { views: v(ins.data, 'views'), reach: v(ins.data, 'reach'), likes: L.num(m.like_count, 0), comments: L.num(m.comments_count, 0), shares: v(ins.data, 'shares'), saves: v(ins.data, 'saved') };
+    } catch (e) { out.instagram = { error: e.message.slice(0, 120) }; }
+    if (pub.facebook && meta.page_token) try {
+      const ins = await j(await fetchImpl(`${G}/${pub.facebook}/video_insights?metric=total_video_views,total_video_avg_time_watched&access_token=${encodeURIComponent(meta.page_token)}`));
+      out.facebook = { views: v(ins.data, 'total_video_views'), avg_watch_ms: v(ins.data, 'total_video_avg_time_watched') };
+    } catch (e) { out.facebook = { error: e.message.slice(0, 120) }; }
+    const yt = await ctx.integrations.creds(OFFICE, 'youtube');
+    if (pub.youtube && yt.refresh_token) try {
+      const tok = await j(await fetchImpl('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ client_id: yt.client_id, client_secret: yt.client_secret, refresh_token: yt.refresh_token, grant_type: 'refresh_token' }) }));
+      const r = await j(await fetchImpl(`https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${encodeURIComponent(pub.youtube)}`, { headers: { authorization: 'Bearer ' + tok.access_token } }));
+      const s = ((r.items || [])[0] || {}).statistics || {};
+      out.youtube = { views: L.num(s.viewCount, 0), likes: L.num(s.likeCount, 0), comments: L.num(s.commentCount, 0) };
+    } catch (e) { out.youtube = { error: e.message.slice(0, 120) }; }
+    const tt = await ctx.integrations.creds(OFFICE, 'tiktok');
+    if (pub.tiktok && tt.access_token) try {
+      const h = { authorization: 'Bearer ' + tt.access_token, 'content-type': 'application/json; charset=UTF-8' };
+      let vid = post.tiktok_video_id;
+      if (!vid) { const s = await j(await fetchImpl('https://open.tiktokapis.com/v2/post/publish/status/fetch/', { method: 'POST', headers: h, body: JSON.stringify({ publish_id: pub.tiktok }) })); vid = (((s.data || {}).publicaly_available_post_id) || [])[0]; if (vid) await store.update(OFFICE, 'posts', post.id, { tiktok_video_id: String(vid) }); }
+      if (vid) { const q = await j(await fetchImpl('https://open.tiktokapis.com/v2/video/query/?fields=id,view_count,like_count,comment_count,share_count', { method: 'POST', headers: h, body: JSON.stringify({ filters: { video_ids: [String(vid)] } }) })); const x = ((q.data || {}).videos || [])[0] || {}; out.tiktok = { views: L.num(x.view_count, 0), likes: L.num(x.like_count, 0), comments: L.num(x.comment_count, 0), shares: L.num(x.share_count, 0) }; }
+    } catch (e) { out.tiktok = { error: e.message.slice(0, 120) }; }
+    const tot = { views: 0, likes: 0, comments: 0, shares: 0, saves: 0 };
+    for (const m of Object.values(out)) if (!m.error) for (const k of Object.keys(tot)) tot[k] += m[k] || 0;
+    tot.score = tot.views + 5 * (tot.likes + tot.comments + tot.shares + tot.saves);
+    return { by_platform: out, total: tot };
+  }
+  function groupBy(posts, key) {
+    const g = {};
+    for (const p of posts) { const k = (typeof key === 'function' ? key(p) : p[key]) || 'unknown'; const x = g[k] = g[k] || { n: 0, views: 0, score: 0 }; x.n++; x.views += p.metrics.total.views; x.score += p.metrics.total.score; }
+    return Object.entries(g).map(([k, x]) => ({ group: k, videos: x.n, avg_views: Math.round(x.views / x.n), avg_score: Math.round(x.score / x.n) })).sort((a, b) => b.avg_score - a.avg_score);
+  }
+  async function analyze() {
+    const now = Date.parse(ctx.now());
+    const published = (await store.find(OFFICE, 'posts', { status: 'published' }, { limit: 2000 })).filter(p => p.published_at);
+    let synced = 0;
+    for (const p of published) {
+      const age = (now - Date.parse(p.published_at)) / 3600e3;
+      if (age < 20 || age > 24 * 30) continue;
+      const due = [24, 72, 168].find(h => age >= h && !(p.metrics_at || {})[h]);
+      if (!due && p.metrics) continue;
+      const m = await fetchMetrics(p);
+      await store.insert(OFFICE, 'post_metrics', { post_id: p.id, age_h: Math.round(age), ...m });
+      await store.update(OFFICE, 'posts', p.id, { metrics: m, metrics_at: { ...(p.metrics_at || {}), [due || Math.round(age)]: ctx.now() } });
+      synced++;
+    }
+    const measured = (await store.find(OFFICE, 'posts', { status: 'published' }, { limit: 2000 })).filter(p => p.metrics && p.metrics.total);
+    if (measured.length < 4) return { synced, measured: measured.length, note: 'need at least 4 measured videos before drawing conclusions' };
+    const hourOf = p => { const h = +L.localParts(p.published_at).hm.slice(0, 2); return h < 11 ? 'morning' : h < 16 ? 'afternoon' : 'evening'; };
+    const groups = { engine: groupBy(measured, 'engine'), pillar: groupBy(measured, 'pillar'), hook_type: groupBy(measured, 'hook_type'), length: groupBy(measured, p => (p.words || 0) <= 30 ? 'short' : (p.words || 0) <= 45 ? 'medium' : 'long'), time: groupBy(measured, hourOf) };
+    const top = measured.slice().sort((a, b) => b.metrics.total.score - a.metrics.total.score);
+    const res = await ctx.officeThink('analyst', 'You are Donna\'s content analyst. Find what actually drives views and engagement for her videos. Be concrete, use only the numbers given, say when a sample is too small (fewer than 3 videos in a group). Write 3-6 short lessons the script writer must follow next, and one line on the engine mix (is the expensive engine worth it vs the cheap one?).',
+      `Groups (avg per video):\n${JSON.stringify(groups)}\nBest 3: ${JSON.stringify(top.slice(0, 3).map(p => ({ hook: p.hook, hook_type: p.hook_type, pillar: p.pillar, engine: p.engine, views: p.metrics.total.views })))}\nWorst 3: ${JSON.stringify(top.slice(-3).map(p => ({ hook: p.hook, hook_type: p.hook_type, pillar: p.pillar, engine: p.engine, views: p.metrics.total.views })))}\nReturn ONLY JSON: {"lessons":["..."],"engine_mix":"..."}`, 900);
+    let lessons = [], mix = '';
+    if (res.ok) { const m = res.text.match(/\{[\s\S]*\}/); try { const o = JSON.parse(m ? m[0] : '{}'); lessons = (o.lessons || []).map(x => L.str(x, 300)).filter(Boolean).slice(0, 6); mix = L.str(o.engine_mix, 300) || ''; } catch { /* keep the numbers */ } }
+    for (const l of lessons) await ctx.officeRemember('lesson', 'Content lesson: ' + l, { topic: 'content', source: 'analyst' });
+    const ins = await store.insert(OFFICE, 'content_insights', { day: ctx.now().slice(0, 10), measured: measured.length, groups, lessons, engine_mix: mix, best: top.slice(0, 3).map(p => p.id) });
+    return { synced, measured: measured.length, lessons: lessons.length, insight_id: ins.id };
+  }
+
   // ---- endpoints ------------------------------------------------------------------------------------------------
+  r.get('/admin/studio/insights', async () => {
+    const [last] = await store.find(OFFICE, 'content_insights', {}, { limit: 1 });
+    const st = await settings();
+    return { latest: last || null, warmup_until: st.content.warmup_until, spent_month_cents: await contentSpentMonth(), monthly_cents: L.num(st.content.monthly_cents, 25000) };
+  }, 'admin');
   r.get('/admin/studio', async () => {
     const st = await settings(); const posts = await store.find(OFFICE, 'posts', {}, { limit: 500 });
     const conn = await connectedPlatforms();
     const voiceOk = st.persona.voice.provider === 'elevenlabs' ? !!(await ctx.integrations.connected(OFFICE, 'elevenlabs')) : true;
     const w = await worker(); const health = await workerHealth();
-    return { ...st, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, { label: e.label, cents_per_sec: e.cents_per_sec }])), fal: { connected: !!(await falKey()) }, higgsfield: { connected: !!(await hfCreds()) }, premium: { connected: !!(await heygen()), spent_today_cents: await premiumSpentToday(), cents_per_min: hgCentsPerMin() }, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
+    return { ...st, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, { label: e.label, cents_per_sec: e.cents_per_sec }])), fal: { connected: !!(await falKey()) }, higgsfield: { connected: !!(await hfCreds()) }, scenes: { connected: !!(await ark()), cents_per_image: sceneCents() }, budget: { monthly_cents: L.num(st.content.monthly_cents, 25000), spent_month_cents: await contentSpentMonth() }, premium: { connected: !!(await heygen()), spent_today_cents: await premiumSpentToday(), cents_per_min: hgCentsPerMin() }, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
       counts: ['queued_render', 'rendering', 'waiting_approval', 'published', 'failed'].reduce((m, s) => ({ ...m, [s]: posts.filter(x => x.status === s).length }), {}) };
   }, 'admin');
   r.patch('/admin/studio/settings', async ({ body }) => {
     const cur = await settings(); const patch = {};
     if (body.content) {
-      const c = { ...cur.content, ...L.pick(body.content, ['posts_per_day', 'platforms', 'pillars', 'tone', 'seconds', 'renderer', 'premium_daily_cents']) };
-      c.renderer = ['gpu', 'premium', 'fal'].includes(c.renderer) ? c.renderer : 'fal'; c.premium_daily_cents = Math.max(0, L.money(c.premium_daily_cents));
-      if (body.content.engine) c.engine = ENGINES[body.content.engine] ? body.content.engine : (cur.content.engine || 'omnihuman');
+      const c = { ...cur.content, ...L.pick(body.content, ['posts_per_day', 'platforms', 'pillars', 'tone', 'seconds', 'renderer', 'premium_daily_cents', 'monthly_cents']) };
+      c.monthly_cents = Math.max(0, L.money(c.monthly_cents));
+      c.renderer = c.renderer === 'gpu' ? 'gpu' : 'auto'; c.premium_daily_cents = Math.max(0, L.money(c.premium_daily_cents));
+      if (body.content.engine) c.engine = ENGINES[body.content.engine] ? body.content.engine : (cur.content.engine || 'hero_veo');
+      if (Array.isArray(body.content.mix)) c.mix = body.content.mix.filter(m => m && ENGINES[m.engine]).slice(0, 6).map(m => (m.every_days ? { engine: m.engine, every_days: Math.max(1, Math.min(14, L.num(m.every_days, 2))) } : { engine: m.engine, per_day: Math.max(0, Math.min(6, L.num(m.per_day, 1))) }));
       if (body.content.engine_models && typeof body.content.engine_models === 'object') c.engine_models = Object.fromEntries(Object.entries(body.content.engine_models).filter(([k, v]) => ENGINES[k] && /^[a-z0-9-]+\/[a-z0-9./_-]+$/i.test(String(v))));
       c.posts_per_day = Math.max(0, Math.min(6, L.num(c.posts_per_day, 2))); c.seconds = Math.max(6, Math.min(30, L.num(c.seconds, 15)));
       c.platforms = (c.platforms || []).filter(p => PLATFORMS.includes(p)); c.pillars = (c.pillars || []).map(x => L.str(x, 120)).filter(Boolean).slice(0, 12); c.tone = L.str(c.tone, 200);
@@ -507,9 +649,16 @@ module.exports = (r, ctx) => {
     const buf = Buffer.from(String(body.data_base64).replace(/^data:[^,]+,/, ''), 'base64');
     if (buf.length < 1000 || buf.length > 12e6) throw L.bad('image must be between 1 KB and 12 MB');
     const id = await putMedia(buf, mime, 'Donna character');
-    const cur = await settings(); await save({ persona: { ...cur.persona, image_media_id: id } });
+    const cur = await settings();
+    const base = body.replace ? [id] : [...new Set([...(cur.persona.base_media_ids || (cur.persona.image_media_id ? [cur.persona.image_media_id] : [])), id])].slice(-8);
+    await save({ persona: { ...cur.persona, image_media_id: cur.persona.image_media_id && !body.replace ? cur.persona.image_media_id : id, base_media_ids: base } });
     await ctx.officeRemember('fact', `Donna's character image was set on ${ctx.now().slice(0, 10)} (media ${id}).`, { topic: 'content', source: 'owner' });
-    return { image_media_id: id };
+    return { image_media_id: id, base_media_ids: base };
+  }, 'admin');
+  r.post('/admin/studio/persona/base/remove', async ({ body }) => {
+    const cur = await settings(); const base = (cur.persona.base_media_ids || []).filter(x => x !== body.media_id);
+    await save({ persona: { ...cur.persona, base_media_ids: base, image_media_id: base.includes(cur.persona.image_media_id) ? cur.persona.image_media_id : (base[0] || null) } });
+    return settings();
   }, 'admin');
   // Voice options from ElevenLabs voice design: three previews to listen to, the owner picks one.
   r.post('/admin/studio/voices/design', async ({ body }) => {
@@ -537,11 +686,11 @@ module.exports = (r, ctx) => {
   // Side-by-side test: the same script rendered by each engine, so the owner picks with his own eyes.
   r.post('/admin/studio/bakeoff', async ({ body }) => {
     const st = await settings();
-    const haveFal = !!(await falKey()), haveHf = !!(await hfCreds());
-    if (!haveFal && !haveHf) throw new L.HttpError(503, 'Connect fal.ai (FAL_KEY) or Higgsfield (HF_CREDENTIALS) first');
+    const haveFal = !!(await falKey()), haveHf = !!(await hfCreds()), haveHg = !!(await heygen());
+    if (!haveFal && !haveHf && !haveHg) throw new L.HttpError(503, 'Connect fal.ai (FAL_KEY), HeyGen (HEYGEN_API_KEY) or Higgsfield (HF_CREDENTIALS) first');
     if (!st.persona.image_media_id) throw L.bad('upload her character image first');
     // consistent voice is a must (owner, Dec 8): engines that invent their own voice only run when asked for by name
-    const engines = (body.engines && body.engines.length ? body.engines : Object.keys(ENGINES).filter(k => !ENGINES[k].own_voice)).filter(e => ENGINES[e] && ((ENGINES[e].provider === 'higgsfield') ? haveHf : haveFal));
+    const engines = (body.engines && body.engines.length ? body.engines : Object.keys(ENGINES).filter(k => !ENGINES[k].own_voice)).filter(e => ENGINES[e] && (ENGINES[e].provider === 'higgsfield' ? haveHf : ENGINES[e].provider === 'heygen' ? haveHg : haveFal));
     const script = L.str(body.script, 400) || "Your phone rang at nine last night. Nobody picked up. That customer booked with someone else. I'm Donna, and I answer every call, day or night.";
     const made = [];
     for (const e of engines) made.push(await store.insert(OFFICE, 'posts', { hook: 'Engine test: ' + ENGINES[e].label, script, caption: '', hashtags: [], scene: 'modern office', engine: e, bakeoff: true, status: 'queued_render', day: ctx.now().slice(0, 10), tries: 0 }));
@@ -559,5 +708,5 @@ module.exports = (r, ctx) => {
     return { __raw: true, body: m.buf, headers: { 'content-type': m.mime } };
   }, 'public');
 
-  return { createPosts, renderQueue, writePosts, chunks, settings };
+  return { createPosts, renderQueue, writePosts, chunks, settings, analyze, fetchMetrics };
 };

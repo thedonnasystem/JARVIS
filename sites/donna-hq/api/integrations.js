@@ -16,6 +16,7 @@ const CATALOG = {
   elevenlabs: { label: 'ElevenLabs (Donna\'s voice)', secret: ['api_key'], config: ['voice_id'], env: { api_key: 'ELEVENLABS_API_KEY', voice_id: 'ELEVENLABS_VOICE_ID' } },
   fal:       { label: 'fal.ai (top video models: OmniHuman, Veo, Kling, Seedance...)', secret: ['api_key'], config: [], env: { api_key: 'FAL_KEY' } },
   higgsfield: { label: 'Higgsfield (Speak talking avatar)', secret: ['credentials'], config: [], env: { credentials: 'HF_CREDENTIALS' } },
+  byteplus:  { label: 'BytePlus ModelArk (Seedream: Dreamina\'s image model)', secret: ['api_key'], config: ['model'], env: { api_key: 'ARK_API_KEY', model: 'ARK_IMAGE_MODEL' } },
   heygen:    { label: 'HeyGen (premium realistic Donna videos)', secret: ['api_key'], config: [], env: { api_key: 'HEYGEN_API_KEY' } },
   studio:    { label: 'Creative studio GPU worker (free video)', secret: ['token'], config: ['url'], env: { url: 'COMFYUI_SELFHOST_URL', token: 'COMFYUI_SELFHOST_TOKEN' } },
   youtube:   { label: 'YouTube Shorts', secret: ['client_secret', 'refresh_token'], config: ['client_id'], env: { client_id: 'YOUTUBE_CLIENT_ID', client_secret: 'YOUTUBE_CLIENT_SECRET', refresh_token: 'YOUTUBE_REFRESH_TOKEN' } },

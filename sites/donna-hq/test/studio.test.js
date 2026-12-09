@@ -33,6 +33,9 @@ function world(mode = 's2v') {
       if (url.includes('/history/')) { const id = url.split('/history/')[1]; return reply({ [id]: { status: { status_str: 'success' }, outputs: { 15: { videos: [{ filename: id + '.mp4', subfolder: 'video', type: 'output' }] } } } }); }
       if (url.includes('/view?')) return reply(null, 200, CHUNK);
     }
+    if (url === 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations') { const b = JSON.parse(opt.body); assert.ok(b.image.length >= 1 && b.image[0].startsWith('data:image/')); assert.equal(b.size, '1600x2848'); assert.match(b.prompt, /New scene: /); return reply({ data: [{ b64_json: PNG.toString('base64') }] }); }
+    if (url.includes('graph.facebook.com') && url.includes('fields=like_count')) return reply({ like_count: 40, comments_count: 6 });
+    if (url.includes('graph.facebook.com') && url.includes('/insights?metric=views')) return reply({ data: [{ name: 'views', values: [{ value: url.includes('ig_hero') ? 3000 : 900 }] }, { name: 'saved', values: [{ value: 3 }] }, { name: 'shares', values: [{ value: 2 }] }] });
     if (url === 'https://api.higgsfield.ai/v1/speak/higgsfield') { assert.equal(opt.headers['hf-api-key'], 'kid'); const p = JSON.parse(opt.body).params; assert.equal(p.input_image.type, 'image_url'); assert.match(p.input_audio.audio_url, /\/api\/public\/media\//); assert.ok([5, 10, 15].includes(p.duration)); return reply({ id: 'js' + calls.length, jobs: [{ status: 'queued' }] }); }
     if (url.startsWith('https://api.higgsfield.ai/v1/job-sets/')) return reply({ jobs: [{ status: 'completed', results: { raw: { url: 'https://hf.cdn/v.mp4' } } }] });
     if (url === 'https://hf.cdn/v.mp4') return reply(null, 200, CHUNK);
@@ -89,8 +92,9 @@ test('full content flow: image -> script -> render -> join -> approve -> posted 
     assert.ok(up.body.image_media_id);
     const img = await t.call('GET', '/admin/media/' + up.body.image_media_id);
     assert.equal(img.type, 'image/png'); assert.equal(img.body.length, PNG.length);
+    await t.call('PATCH', '/admin/studio/settings', { content: { renderer: 'gpu', mix: [{ engine: 'hero_veo', per_day: 2 }] } });
     const made = (await t.call('POST', '/admin/office/run/creator')).body;
-    assert.equal(made.written, 2);
+    assert.equal(made.planned[0].written, 2);
     assert.match((await t.call('POST', '/admin/office/run/creator')).body.skipped, /already written/);
     const writerPrompt = JSON.parse(t.w.calls.find(c => c.url.includes('anthropic')).opt.body);
     assert.match(writerPrompt.system, /never pretend to be a human/);
@@ -165,7 +169,7 @@ test('free 16 GB worker: voiceover-style video (5B clips of Donna + her full voi
 test('premium (HeyGen): realistic lip-synced video from her photo + ElevenLabs voice, daily cap respected', async () => {
   const t = await boot({ HEYGEN_API_KEY: 'hg', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
   try {
-    await t.call('PATCH', '/admin/studio/settings', { content: { renderer: 'premium' } });
+    await t.call('PATCH', '/admin/studio/settings', { content: { engine: 'heygen' } });
     await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
     const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
     await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[0].id });
@@ -174,10 +178,10 @@ test('premium (HeyGen): realistic lip-synced video from her photo + ElevenLabs v
     const r1 = (await t.call('POST', '/admin/office/run/renderer')).body;
     assert.equal(r1.started, 1); assert.match(r1.stopped, /budget/);
     let posts = (await t.call('GET', '/admin/studio/posts')).body;
-    assert.equal(posts.filter(p => p.mode === 'premium').length, 1);
+    assert.equal(posts.filter(p => p.status === 'rendering' && p.engine === 'heygen').length, 1);
     await t.call('POST', '/admin/office/run/renderer');
     posts = (await t.call('GET', '/admin/studio/posts')).body;
-    const done = posts.find(p => p.mode === 'premium');
+    const done = posts.find(p => p.engine === 'heygen' && p.media_id);
     assert.equal(done.status, 'waiting_approval'); assert.ok(done.media_id);
     const st = (await t.call('GET', '/admin/studio')).body;
     assert.equal(st.premium.connected, true); assert.ok(st.premium.spent_today_cents >= 10);
@@ -238,5 +242,54 @@ test('Higgsfield Speak: her photo + her voice as WAV -> talking video, joins the
     const voice = (await t.api.ctx.store.find('donna', 'media', {})).find(m => m.mime === 'audio/wav');
     assert.ok(voice, 'voice sent as WAV');
     assert.equal((await t.call('GET', '/admin/studio')).body.higgsfield.connected, true);
+  } finally { await t.close(); }
+});
+
+test('warm-up mix + new scene per video (Seedream from her base photos) + $250/month budget + learning loop', async () => {
+  const t = await boot({ HEYGEN_API_KEY: 'hg', FAL_KEY: 'fk', ARK_API_KEY: 'ark', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
+  try {
+    for (let i = 0; i < 3; i++) await t.call('POST', '/admin/studio/persona/image', { data_base64: Buffer.concat([PNG, Buffer.from([i])]).toString('base64'), mime: 'image/png' });
+    let st = (await t.call('GET', '/admin/studio')).body;
+    assert.equal(st.persona.base_media_ids.length, 3);
+    assert.deepEqual(st.content.mix, [{ engine: 'heygen', per_day: 2 }, { engine: 'hero_veo', every_days: 2 }]);
+    assert.equal(st.budget.monthly_cents, 25000);
+    const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
+    await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[0].id });
+    const plan = (await t.call('POST', '/admin/office/run/creator')).body;
+    assert.deepEqual(plan.planned.map(p => [p.engine, p.written]), [['heygen', 2], ['hero_veo', 1]]);
+    st = (await t.call('GET', '/admin/studio')).body;
+    assert.equal(st.content.warmup_until, '2027-01-07', '30-day warm-up starts with the first plan');
+    const prompt = JSON.parse(t.w.calls.filter(c => c.url.includes('anthropic')).pop().opt.body).messages[0].content;
+    assert.match(prompt, /NEW scene/); assert.match(prompt, /hook style/);
+    // next day: 2 more cheap, no hero (every second day)
+    t.setNow('2026-12-09T15:00:00.000Z');
+    assert.deepEqual((await t.call('POST', '/admin/office/run/creator')).body.planned.map(p => [p.engine, p.written]), [['heygen', 2]]);
+    t.setNow('2026-12-08T15:00:00.000Z');
+    for (let i = 0; i < 4; i++) await t.call('POST', '/admin/office/run/renderer');
+    const posts = (await t.call('GET', '/admin/studio/posts')).body.filter(p => !p.bakeoff && p.day === '2026-12-08');
+    assert.ok(posts.every(p => p.scene_media_id), 'every video got its own new scene image');
+    assert.equal(new Set(posts.map(p => p.scene_media_id)).size, posts.length);
+    const hg = JSON.parse(t.w.calls.find(c => c.url === 'https://api.heygen.com/v3/videos').opt.body);
+    assert.ok(hg.image.data.length > 100, 'HeyGen animates the scene image');
+    st = (await t.call('GET', '/admin/studio')).body;
+    assert.ok(st.budget.spent_month_cents > 0);
+    // budget: tiny cap stops new renders
+    await t.call('PATCH', '/admin/studio/settings', { content: { monthly_cents: 1 } });
+    await t.call('POST', '/admin/studio/posts', { idea: 'x' });
+    const r = (await t.call('POST', '/admin/office/run/renderer')).body;
+    assert.match(r.stopped, /monthly content budget/);
+    // learning: published posts get measured and lessons go to the brain
+    const store = t.api.ctx.store;
+    const pub = (await store.find('donna', 'posts', {}, { limit: 100 })).filter(p => p.media_id).slice(0, 4);
+    assert.equal(pub.length, 4);
+    for (const [i, p] of pub.entries()) await store.update('donna', 'posts', p.id, { status: 'published', published_at: '2026-12-08T16:00:00.000Z', published: { instagram: i === 0 ? 'ig_hero' : 'ig_' + i } });
+    await t.call('PATCH', '/b/donna', {});
+    await t.call('PUT', '/b/donna/integrations/meta', { config: { page_id: '1', ig_user_id: '2' }, secrets: { page_token: 'pt' } });
+    t.setNow('2026-12-09T17:00:00.000Z');
+    const a = (await t.call('POST', '/admin/office/run/analyst')).body;
+    assert.equal(a.synced, 4); assert.equal(a.measured, 4);
+    const ins = (await t.call('GET', '/admin/studio/insights')).body.latest;
+    assert.ok(ins.groups.engine.length >= 1);
+    assert.equal(ins.groups.engine[0].avg_views >= ins.groups.engine[ins.groups.engine.length - 1].avg_views, true);
   } finally { await t.close(); }
 });
