@@ -185,7 +185,7 @@ module.exports = (r, ctx) => {
         if (d.status === 'failed' || d.status === 'error') throw new Error('HeyGen could not make this video' + (d.error ? ': ' + JSON.stringify(d.error).slice(0, 150) : ''));
         if (d.status !== 'completed' || !d.video_url) continue;
         const vr = await fetchImpl(d.video_url); if (!vr.ok) throw new Error('could not download the HeyGen video');
-        const media_id = await putMedia(Buffer.from(await vr.arrayBuffer()), 'video/mp4', 'post ' + post.id);
+        const media_id = await putMedia(await vertical(Buffer.from(await vr.arrayBuffer())), 'video/mp4', 'post ' + post.id);
         await store.update(OFFICE, 'posts', post.id, { status: 'ready', media_id, rendered_at: ctx.now() });
         const caption = `${post.caption}\n\n${(post.hashtags || []).map(x => '#' + x).join(' ')}`.trim();
         const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
@@ -197,7 +197,8 @@ module.exports = (r, ctx) => {
     for (const post of await store.find(OFFICE, 'posts', { status: 'queued_render' }, { order: 'created_at', asc: true, limit: 2 })) {
       try {
         if (cap && (await premiumSpentToday()) >= cap) return { started, finished, stopped: 'daily premium video budget reached' };
-        const img = await getMedia(st.persona.image_media_id); if (!img) throw new Error('character image missing');
+        // Owner (Dec 9): the plain white-wall front photo looked like a studio cut-out; use the post's scene (or a base photo, the desk one preferred)
+        const img = await getMedia(await premiumImage(post, st)) || await getMedia(st.persona.image_media_id); if (!img) throw new Error('character image missing');
         const v = await speak(post.script, st.persona.voice.provider === 'elevenlabs' ? st.persona.voice : { provider: 'kokoro', voice_id: st.persona.voice.voice_id });
         const voice_media_id = await putMedia(v.buf, v.mime, 'voice ' + post.id);
         const b = await j(await fetchImpl(`${HG}/v3/videos`, { method: 'POST', headers: h, body: JSON.stringify({
@@ -235,6 +236,13 @@ module.exports = (r, ctx) => {
   const sceneCents = () => L.num(ctx.env.ARK_IMAGE_CENTS, 4);
   // One new scene image per video: her base photos as references, the writer's scene as the prompt. Cached on the post.
   // A new scene per video; if the scene service is down or unpaid, the video still gets made from her base photo.
+  async function premiumImage(post, st) {
+    if (post.scene_media_id) return post.scene_media_id;
+    const id = await postImage(post, st);
+    if (id !== st.persona.image_media_id) return id;
+    const base = (st.persona.base_media_ids || []).filter(Boolean);
+    return base.length ? base[base.length - 1] : id;   // the seeded set ends with the desk (office) photo
+  }
   async function postImage(post, st) {
     try { return await sceneImage(post, st); }
     catch (e) {
@@ -329,7 +337,7 @@ module.exports = (r, ctx) => {
         }
         if (!jobs.every(x => x.done)) { await store.update(OFFICE, 'posts', post.id, { jobs }); continue; }
         const parts = []; for (const x of jobs) parts.push((await getMedia(x.media_id)).buf);
-        const media_id = await putMedia(parts.length === 1 ? parts[0] : await concat(parts), 'video/mp4', 'post ' + post.id);
+        const media_id = await putMedia(await vertical(parts.length === 1 ? parts[0] : await concat(parts)), 'video/mp4', 'post ' + post.id);
         await store.update(OFFICE, 'posts', post.id, { status: post.bakeoff ? 'test_ready' : 'ready', jobs, media_id, rendered_at: ctx.now() });
         if (!post.bakeoff) {
           const caption = `${post.caption}\n\n${(post.hashtags || []).map(x => '#' + x).join(' ')}`.trim();
@@ -498,7 +506,7 @@ module.exports = (r, ctx) => {
       const parts = []; for (const j of jobs) parts.push((await getMedia(j.media_id)).buf);
       let final = parts.length === 1 ? parts[0] : await concat(parts);
       if (post.mode === 'i2v') final = await withVoice(final, (await getMedia(post.voice_media_id)).buf, post.voice_seconds);
-      const media_id = await putMedia(final, 'video/mp4', 'post ' + post.id);
+      const media_id = await putMedia(await vertical(final), 'video/mp4', 'post ' + post.id);
       await store.update(OFFICE, 'posts', post.id, { status: 'ready', jobs, media_id, rendered_at: ctx.now() });
       const caption = `${post.caption}\n\n${(post.hashtags || []).map(h => '#' + h).join(' ')}`.trim();
       const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
@@ -518,6 +526,24 @@ module.exports = (r, ctx) => {
     fs.writeFileSync(v, video); fs.writeFileSync(a, audio);
     await new Promise((res, rej) => execFile(bin, ['-y', '-i', v, '-i', a, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-t', String(Math.max(1, Math.ceil(seconds || 0) + 0.3)), '-movflags', '+faststart', out], { timeout: 120000 }, e => (e ? rej(new Error('adding the voice failed')) : res())));
     const buf = fs.readFileSync(out); fs.rmSync(dir, { recursive: true, force: true }); return buf;
+  }
+  // Owner (Dec 9): every post is a full-screen vertical 1080x1920 video (Reels, TikTok, Shorts). Engines that return a square or
+  // landscape clip (OmniHuman follows the photo's shape) are cropped to 9:16 around the centre, where her face is. Already-vertical
+  // clips pass through untouched. If ffmpeg is missing or fails, the original clip is kept rather than losing the post.
+  async function vertical(buf) {
+    const bin = ffmpegPath(); if (!bin || !buf) return buf;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-916-'));
+    const v = path.join(dir, 'v.mp4'), out = path.join(dir, 'out.mp4');
+    try {
+      fs.writeFileSync(v, buf);
+      const info = await new Promise(res => execFile(bin, ['-hide_banner', '-i', v], { timeout: 30000 }, (e, so, se) => res(String(se || ''))));
+      const m = /Video:.*?\b(\d{2,5})x(\d{2,5})\b/.exec(info);
+      if (!m) return buf;
+      const w = +m[1], h = +m[2];
+      if (Math.abs(w / h - 9 / 16) < 0.02) return buf;
+      await new Promise((res, rej) => execFile(bin, ['-y', '-i', v, '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,setsar=1', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', out], { timeout: 180000 }, e => (e ? rej(e) : res())));
+      return fs.readFileSync(out);
+    } catch { return buf; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
   async function concat(parts) {
     const bin = ffmpegPath(); if (!bin) throw new Error('ffmpeg not installed: cannot join video chunks');
