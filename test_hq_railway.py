@@ -129,6 +129,19 @@ class RailwayTests(unittest.TestCase):
         finally:
             R._review = None
 
+    def test_railway_without_token_resyncs_when_vaulted(self):
+        import hq_commands
+        old = hq_commands._owner
+        replies = []
+        msg = SimpleNamespace(reply_text=lambda t: _async(replies.append(t)), delete=lambda: _async(None))
+        try:
+            hq_commands._owner = lambda u: True
+            R.save_token("good")
+            asyncio.run(R.railway_cmd(SimpleNamespace(message=msg), SimpleNamespace(args=[])))
+            self.assertIn("re-synced", replies[-1])
+        finally:
+            hq_commands._owner = old
+
     def test_commands_owner_only_and_delete_the_key_message(self):
         import hq_commands
         old = hq_commands._owner

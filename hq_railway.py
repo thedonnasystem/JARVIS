@@ -44,7 +44,9 @@ GENERATED = ("DONNA_APP_KEY", "DONNA_ADMIN_TOKEN", "INBOUND_EMAIL_SECRET", "CALC
 # Copied from Jarvis's own settings on /railway (owner, Dec 8: "why make new keys if we already have one"): Telegram so Donna can
 # ping the owner, and the Claude / email keys Jarvis already holds. Values go straight from Jarvis's environment to Railway.
 COPIED = {"TELEGRAM_BOT_TOKEN": "TELEGRAM_BOT_TOKEN", "DONNA_OWNER_CHAT_ID": "JARVIS_OWNER_ID",
-          "ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY", "RESEND_API_KEY": "RESEND_API_KEY", "MAIL_FROM": "MAIL_FROM"}
+          "ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY", "RESEND_API_KEY": "RESEND_API_KEY", "MAIL_FROM": "MAIL_FROM",
+          # free open models for Donna's inside work (same no-training providers as Jarvis's open brain)
+          "GROQ_API_KEY": "GROQ_API_KEY", "CEREBRAS_API_KEY": "CEREBRAS_API_KEY", "OPENROUTER_API_KEY": "OPENROUTER_API_KEY"}
 # The database too (same Supabase project), but only once Donna's table exists: before the DB release the app keeps its temp store.
 DB_COPY = {"DONNA_SUPABASE_URL": "HQ_SUPABASE_URL", "DONNA_SUPABASE_KEY": "HQ_SUPABASE_SERVICE_KEY"}
 REPORT_AT = (8, 20)     # Toronto time
@@ -275,6 +277,13 @@ async def railway_cmd(update, context) -> None:
     import asyncio
     args = list(context.args or [])
     await _delete(update)
+    if not args and _secret(TOKEN_NAME):
+        try:   # token already in the vault: just re-copy Donna's keys
+            made = await asyncio.to_thread(bootstrap)
+            await _reply(update, "Donna's keys re-synced from me" + (f" (new: {', '.join(made)})" if made else "") + ". Her server restarts in about a minute.")
+        except Exception as e:
+            await _reply(update, f"Couldn't sync: {e if isinstance(e, RailwayError) else type(e).__name__}")
+        return
     if not args:
         await _reply(update, "Send /railway <token>. Make it in Railway: Account settings > Tokens > Create (no team). I'll delete your message and lock it away.")
         return
