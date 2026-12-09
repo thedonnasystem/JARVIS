@@ -358,7 +358,9 @@ module.exports = (r, ctx) => {
         const okb = await contentBudgetOk(est, st);
         if (!okb.ok) { if (/monthly/.test(okb.why) && ctx.notify) await ctx.notify('alert', 'Monthly content budget reached', `Videos are paused until next month (${okb.why}). Raise it in Content > What she posts if you want more.`, { key: 'content-budget:' + ctx.now().slice(0, 7) }); return { started, finished, stopped: okb.why }; }
         const imageId = await postImage(post, st);
-        const imgUrl = publicUrl(imageId, 24 * 3600);
+        // Veo needs a 9:16 image of 720p or more (a 1000x1000 photo is refused, HTTP 422); OmniHuman films in the photo's shape,
+        // so a 9:16 photo gives a native vertical video. HeyGen takes the photo as it is.
+        const imgUrl = publicUrl(e.provider === 'heygen' ? imageId : await tallImage(imageId), 24 * 3600);
         const jobs = []; let secs = 0, syncSecs = 0;
         for (const text of chunks(post.script, e.words)) {
           let input;
@@ -530,6 +532,22 @@ module.exports = (r, ctx) => {
   // Owner (Dec 9): every post is a full-screen vertical 1080x1920 video (Reels, TikTok, Shorts). Engines that return a square or
   // landscape clip (OmniHuman follows the photo's shape) are cropped to 9:16 around the centre, where her face is. Already-vertical
   // clips pass through untouched. If ffmpeg is missing or fails, the original clip is kept rather than losing the post.
+  const tallCache = new Map();
+  async function tallImage(id) {
+    if (tallCache.has(id)) return tallCache.get(id);
+    const bin = ffmpegPath(); const m = bin && await getMedia(id); if (!m || !/^image\//.test(m.mime)) return id;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-tall-'));
+    try {
+      const src = path.join(dir, 'in' + (extOf(m.mime) || '.jpg')), out = path.join(dir, 'out.jpg');
+      fs.writeFileSync(src, m.buf);
+      const info = await new Promise(res => execFile(bin, ['-hide_banner', '-i', src], { timeout: 30000 }, (e, so, se) => res(String(se || ''))));
+      const d = /Video:.*?\b(\d{2,5})x(\d{2,5})\b/.exec(info);
+      if (d && Math.abs(+d[1] / +d[2] - 9 / 16) < 0.02 && +d[1] >= 720) { tallCache.set(id, id); return id; }
+      await new Promise((res, rej) => execFile(bin, ['-y', '-i', src, '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920', '-q:v', '2', out], { timeout: 60000 }, e => (e ? rej(e) : res())));
+      const nid = await putMedia(fs.readFileSync(out), 'image/jpeg', 'tall ' + id);
+      tallCache.set(id, nid); return nid;
+    } catch { return id; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
   async function vertical(buf, info = {}) {
     const bin = ffmpegPath(); if (!bin || !buf) { info.format = 'unchecked (no ffmpeg)'; return buf; }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-916-'));
