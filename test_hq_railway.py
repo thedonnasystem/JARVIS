@@ -53,6 +53,10 @@ class RailwayTests(unittest.TestCase):
         hq_hands.VAULT = self._old
         R.configure(None, None)
 
+    def test_requests_carry_a_user_agent(self):
+        R.save_token("good")
+        self.assertTrue(all(c[1].get("User-Agent", "").startswith("Jarvis/") for c in self.calls), "Railway 403s Python-urllib")
+
     def test_bad_token_is_not_kept(self):
         with self.assertRaises(R.RailwayError):
             R.save_token("bad")
