@@ -696,9 +696,14 @@ module.exports = (r, ctx) => {
   r.post('/admin/studio/voices/design', async ({ body }) => {
     const c = await ctx.integrations.connected(OFFICE, 'elevenlabs'); if (!c) throw new L.HttpError(503, 'Connect ElevenLabs first (ELEVENLABS_API_KEY)');
     const st = await settings();
-    const desc = L.str(body.description, 500) || 'Confident, warm, polished woman in her early 30s, North American accent, clear and friendly, sounds like a sharp executive assistant, natural not robotic';
-    const res = await fetchImpl('https://api.elevenlabs.io/v1/text-to-voice/design', { method: 'POST', headers: { 'xi-api-key': c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ voice_description: desc, text: `Hi, I'm ${st.persona.name}. I answer every call for your business, day or night, and I book the appointments while you work. Want to hear how?` }) });
-    const out = await j(res);
+    const desc = L.str(body.description, 1000) || 'Confident, warm, polished woman in her early 30s, North American accent, clear and friendly, sounds like a sharp executive assistant, natural not robotic';
+    const text = `Hi, I'm ${st.persona.name}. I run the front desk for businesses like yours, so every call gets answered, even at two in the morning. Honestly? Most owners have no idea how many customers they lose to voicemail. Let me show you how we fix that.`;
+    // newest voice-design model first (more natural, real breaths and pauses), older one as a fallback
+    let out;
+    for (const model_id of ['eleven_ttv_v3', 'eleven_multilingual_ttv_v2']) {
+      try { out = await j(await fetchImpl('https://api.elevenlabs.io/v1/text-to-voice/design', { method: 'POST', headers: { 'xi-api-key': c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ voice_description: desc, text, model_id }) })); break; }
+      catch (e) { if (model_id === 'eleven_multilingual_ttv_v2') throw e; }
+    }
     const options = [];
     for (const pv of (out.previews || []).slice(0, 3)) options.push(await store.insert(OFFICE, 'voice_options', { generated_voice_id: pv.generated_voice_id, description: desc, media_id: await putMedia(Buffer.from(pv.audio_base_64, 'base64'), 'audio/mpeg', 'voice preview') }));
     return options;
