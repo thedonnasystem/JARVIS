@@ -185,8 +185,8 @@ module.exports = (r, ctx) => {
         if (d.status === 'failed' || d.status === 'error') throw new Error('HeyGen could not make this video' + (d.error ? ': ' + JSON.stringify(d.error).slice(0, 150) : ''));
         if (d.status !== 'completed' || !d.video_url) continue;
         const vr = await fetchImpl(d.video_url); if (!vr.ok) throw new Error('could not download the HeyGen video');
-        const media_id = await putMedia(await vertical(Buffer.from(await vr.arrayBuffer())), 'video/mp4', 'post ' + post.id);
-        await store.update(OFFICE, 'posts', post.id, { status: 'ready', media_id, rendered_at: ctx.now() });
+        const fmt = {}; const media_id = await putMedia(await vertical(Buffer.from(await vr.arrayBuffer()), fmt), 'video/mp4', 'post ' + post.id);
+        await store.update(OFFICE, 'posts', post.id, { status: 'ready', media_id, format: fmt.format || null, rendered_at: ctx.now() });
         const caption = `${post.caption}\n\n${(post.hashtags || []).map(x => '#' + x).join(' ')}`.trim();
         const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
         await store.update(OFFICE, 'posts', post.id, { approval_id: a.id, status: a.status === 'auto_sent' ? 'published' : 'waiting_approval' });
@@ -337,8 +337,8 @@ module.exports = (r, ctx) => {
         }
         if (!jobs.every(x => x.done)) { await store.update(OFFICE, 'posts', post.id, { jobs }); continue; }
         const parts = []; for (const x of jobs) parts.push((await getMedia(x.media_id)).buf);
-        const media_id = await putMedia(await vertical(parts.length === 1 ? parts[0] : await concat(parts)), 'video/mp4', 'post ' + post.id);
-        await store.update(OFFICE, 'posts', post.id, { status: post.bakeoff ? 'test_ready' : 'ready', jobs, media_id, rendered_at: ctx.now() });
+        const fmt = {}; const media_id = await putMedia(await vertical(parts.length === 1 ? parts[0] : await concat(parts), fmt), 'video/mp4', 'post ' + post.id);
+        await store.update(OFFICE, 'posts', post.id, { status: post.bakeoff ? 'test_ready' : 'ready', jobs, media_id, format: fmt.format || null, rendered_at: ctx.now() });
         if (!post.bakeoff) {
           const caption = `${post.caption}\n\n${(post.hashtags || []).map(x => '#' + x).join(' ')}`.trim();
           const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
@@ -530,20 +530,21 @@ module.exports = (r, ctx) => {
   // Owner (Dec 9): every post is a full-screen vertical 1080x1920 video (Reels, TikTok, Shorts). Engines that return a square or
   // landscape clip (OmniHuman follows the photo's shape) are cropped to 9:16 around the centre, where her face is. Already-vertical
   // clips pass through untouched. If ffmpeg is missing or fails, the original clip is kept rather than losing the post.
-  async function vertical(buf) {
-    const bin = ffmpegPath(); if (!bin || !buf) return buf;
+  async function vertical(buf, info = {}) {
+    const bin = ffmpegPath(); if (!bin || !buf) { info.format = 'unchecked (no ffmpeg)'; return buf; }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-916-'));
     const v = path.join(dir, 'v.mp4'), out = path.join(dir, 'out.mp4');
     try {
       fs.writeFileSync(v, buf);
       const info = await new Promise(res => execFile(bin, ['-hide_banner', '-i', v], { timeout: 30000 }, (e, so, se) => res(String(se || ''))));
       const m = /Video:.*?\b(\d{2,5})x(\d{2,5})\b/.exec(info);
-      if (!m) return buf;
+      if (!m) { info.format = 'unknown size'; return buf; }
       const w = +m[1], h = +m[2];
-      if (Math.abs(w / h - 9 / 16) < 0.02) return buf;
+      if (Math.abs(w / h - 9 / 16) < 0.02) { info.format = `${w}x${h} (already 9:16)`; return buf; }
       await new Promise((res, rej) => execFile(bin, ['-y', '-i', v, '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,setsar=1', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', out], { timeout: 180000 }, e => (e ? rej(e) : res())));
+      info.format = `${w}x${h} -> 1080x1920`;
       return fs.readFileSync(out);
-    } catch { return buf; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    } catch (e) { info.format = 'kept original: ' + L.str(e && e.message, 120); return buf; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
   async function concat(parts) {
     const bin = ffmpegPath(); if (!bin) throw new Error('ffmpeg not installed: cannot join video chunks');
