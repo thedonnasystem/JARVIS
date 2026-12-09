@@ -1,0 +1,118 @@
+import asyncio
+import json
+import unittest
+from types import SimpleNamespace
+
+import hq_hands
+import hq_railway as R
+
+
+class FakeVault:
+    def __init__(self):
+        self.items, self.index = {}, {}
+
+    def store(self, name, value, note=""):
+        sid = f"sid{len(self.items)}"
+        self.items[sid] = value.reveal() if hasattr(value, "reveal") else str(value)
+        self.index[name] = sid
+        return sid
+
+    def get(self, sid):
+        return self.items[sid]
+
+
+class RailwayTests(unittest.TestCase):
+    def setUp(self):
+        self.vault = FakeVault()
+        self._old = hq_hands.VAULT
+        hq_hands.VAULT = self.vault
+        self.calls = []
+
+        def http(url, headers, body, method):
+            self.calls.append((url, headers, json.loads(body) if body else None, method))
+            if url == R.API:
+                q = json.loads(body)["query"]
+                if "project(id" in q:
+                    return 200, {"data": {"project": {"name": "shop-os-demos"}}} if headers["Authorization"] == "Bearer good" else {"errors": [{"message": "Not Authorized"}]}
+                return 200, {"data": {"variableCollectionUpsert": True}}
+            if url.endswith("/api/admin/launch"):
+                return 200, {"ready": 3, "total": 4, "items": [{"label": "AI", "done": True, "how": ""}, {"label": "Email", "done": False, "how": "Railway: RESEND_API_KEY"}]}
+            if url.endswith("/api/admin/office"):
+                return 200, {"approvals_waiting": 2, "prospects": {"total": 5, "contacted": 2, "replied": 1, "won": 0}, "spent_today_cents": 37, "budget_cents": 500}
+            if url.endswith("/api/admin/office/chat"):
+                return 200, {"reply": "Got it."}
+            return 404, {"error": "no"}
+        R.configure(lambda name: self.vault.index.get(name), http)
+
+    def tearDown(self):
+        hq_hands.VAULT = self._old
+        R.configure(None, None)
+
+    def test_bad_token_is_not_kept(self):
+        with self.assertRaises(R.RailwayError):
+            R.save_token("bad")
+        self.assertNotIn(R.TOKEN_NAME, self.vault.index)
+
+    def test_connect_bootstraps_internal_keys_once(self):
+        self.assertEqual(R.save_token("good"), "shop-os-demos")
+        made = R.bootstrap()
+        self.assertEqual(set(made), {"DONNA_APP_KEY", "DONNA_ADMIN_TOKEN"})
+        upsert = [c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]][-1][2]["variables"]["input"]
+        self.assertEqual(upsert["serviceId"], R.SERVICES["donna-hq"]["service"])
+        self.assertEqual(upsert["variables"]["PUBLIC_URL"], "https://donna-hq-production.up.railway.app")
+        self.assertGreaterEqual(len(upsert["variables"]["DONNA_APP_KEY"]), 43)
+        first = upsert["variables"]["DONNA_ADMIN_TOKEN"]
+        self.assertEqual(R.bootstrap(), [], "second run reuses the vault copies")
+        again = [c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]][-1][2]["variables"]["input"]["variables"]
+        self.assertEqual(again["DONNA_ADMIN_TOKEN"], first)
+
+    def test_setkey_only_allowed_names_and_vaulted(self):
+        R.save_token("good")
+        self.assertEqual(R.set_key("anthropic_api_key", " sk-ant-xyz "), "donna-hq")
+        self.assertEqual(self.vault.get(self.vault.index["donna-hq/ANTHROPIC_API_KEY"]), "sk-ant-xyz")
+        with self.assertRaises(R.RailwayError):
+            R.set_key("RAILWAY_TOKEN", "x")
+        with self.assertRaises(R.RailwayError):
+            R.set_vars("donna-hq", {"PATH": "/evil"})
+
+    def test_no_token_means_clear_message(self):
+        with self.assertRaises(R.RailwayError) as e:
+            R.set_key("ANTHROPIC_API_KEY", "x")
+        self.assertIn("/railway", str(e.exception))
+
+    def test_launch_text_and_chat(self):
+        R.save_token("good"); R.bootstrap()
+        t = R.launch_text()
+        self.assertIn("3 of 4 done", t); self.assertIn("RESEND_API_KEY", t); self.assertIn("Waiting for your OK: 2", t)
+        admin = [c for c in self.calls if c[0].endswith("/api/admin/launch")][0][1]["Authorization"]
+        self.assertEqual(admin, "Bearer " + self.vault.get(self.vault.index["donna-hq/DONNA_ADMIN_TOKEN"]))
+        self.assertEqual(R.donna_api("POST", "/admin/office/chat", {"message": "hi"})["reply"], "Got it.")
+
+    def test_commands_owner_only_and_delete_the_key_message(self):
+        import hq_commands
+        old = hq_commands._owner
+        replies, deleted = [], []
+        msg = SimpleNamespace(reply_text=lambda t: _async(replies.append(t)), delete=lambda: _async(deleted.append(1)))
+        upd = SimpleNamespace(message=msg)
+        try:
+            hq_commands._owner = lambda u: False
+            asyncio.run(R.setkey_cmd(upd, SimpleNamespace(args=["ANTHROPIC_API_KEY", "sk"])))
+            self.assertEqual((replies, deleted), ([], []))
+            hq_commands._owner = lambda u: True
+            R.save_token("good")
+            asyncio.run(R.setkey_cmd(upd, SimpleNamespace(args=["ANTHROPIC_API_KEY", "sk-ant-1"])))
+            self.assertEqual(deleted, [1]); self.assertIn("is set on donna-hq", replies[-1]); self.assertNotIn("sk-ant-1", replies[-1])
+        finally:
+            hq_commands._owner = old
+
+
+async def _noop():
+    return None
+
+
+def _async(_):
+    return _noop()
+
+
+if __name__ == "__main__":
+    unittest.main()

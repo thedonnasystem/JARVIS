@@ -2708,6 +2708,12 @@ def main() -> None:
     app.add_handler(CommandHandler("connectcalendar", connect_calendar))
     if hq.hq_enabled():
         hq_commands.register(app, CommandHandler, CallbackQueryHandler)
+        try:  # /railway, /setkey, /donnaapp, /donnasay: Jarvis puts the owner's keys on Donna's server and talks to her office
+            import hq_railway
+            hq_railway.configure(get_vault_secret_id)
+            hq_railway.register(app, CommandHandler)
+        except Exception:
+            logger.exception("Railway / Donna app commands not loaded")
     app.add_handler(CallbackQueryHandler(build_callback, pattern=r"^build:"))
     app.add_handler(CallbackQueryHandler(approval_callback, pattern=r"^approve:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
