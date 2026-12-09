@@ -1,0 +1,352 @@
+"""Jarvis's Railway hands: put the owner's keys onto Donna's server and talk to the Donna office.
+
+What it does (owner only, through Telegram):
+  /railway <token>       the owner pastes a Railway token once; the message is deleted, the token goes to the vault,
+                         and Jarvis generates Donna's own internal keys (DONNA_APP_KEY, DONNA_ADMIN_TOKEN) and sets them.
+  /setkey NAME value     the owner pastes a key (Anthropic, Resend, ElevenLabs...); the message is deleted, a copy goes to the
+                         vault, and Jarvis sets it on the donna-hq service (Railway redeploys it).
+  /donnaapp              Donna's launch checklist and office numbers, read from the Donna app.
+  /donnasay <message>    talk to Donna (her office chat); she acts on orders ("find 10 dentists in Kanata", "pause emails").
+  /donnareport           Donna's daily report right now.
+  Every morning (after 08:20 Toronto) Jarvis reads Donna's daily report, gives her up to 3 orders through her chat, and
+  sends the owner the report plus what he ordered. Her orders run from her fixed action list; anything that leaves the
+  building (emails, posts) still waits for the owner's approval in Donna HQ.
+
+Guard rails:
+  - Only variable names on the KEYS list can be set, and only on the services listed in SERVICES.
+  - Values are never echoed, logged or stored outside the vault and Railway.
+  - Jarvis never creates accounts or keys at outside companies; the owner copies each key from its own account once.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import secrets
+
+import hq_hands
+
+logger = logging.getLogger(__name__)
+
+API = "https://backboard.railway.com/graphql/v2"
+TOKEN_NAME = "railway/api-token"
+SERVICES = {
+    "donna-hq": {"project": "2074006f-69b0-4144-a838-8689385d1e97", "environment": "ecbca9d6-88af-497c-b3f8-c30b94acb769",
+                 "service": "b2f35e0f-b652-43a9-bca0-cdf10b47a547", "url": "https://donna-hq-production.up.railway.app"},
+}
+KEYS = {name: "donna-hq" for name in (
+    "ANTHROPIC_API_KEY", "RESEND_API_KEY", "MAIL_FROM",
+    "COMFYUI_SELFHOST_URL", "COMFYUI_SELFHOST_TOKEN", "META_PAGE_TOKEN", "META_PAGE_ID", "META_IG_USER_ID", "META_APP_SECRET",
+    "META_VERIFY_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN", "TIKTOK_ACCESS_TOKEN",
+    "NETLIFY_FORM_SECRET", "HEYGEN_API_KEY", "FAL_KEY", "HF_CREDENTIALS", "ARK_API_KEY", "ARK_IMAGE_MODEL", "DONNA_SUPABASE_URL", "DONNA_SUPABASE_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
+    "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER", "RETELL_API_KEY", "CALCOM_API_KEY",
+    "CALCOM_WEBHOOK_SECRET", "INBOUND_EMAIL_SECRET")}
+GENERATED = ("DONNA_APP_KEY", "DONNA_ADMIN_TOKEN", "INBOUND_EMAIL_SECRET", "CALCOM_WEBHOOK_SECRET")
+# Copied from Jarvis's own settings on /railway (owner, Dec 8: "why make new keys if we already have one"): Telegram so Donna can
+# ping the owner, and the Claude / email keys Jarvis already holds. Values go straight from Jarvis's environment to Railway.
+COPIED = {"TELEGRAM_BOT_TOKEN": "TELEGRAM_BOT_TOKEN", "DONNA_OWNER_CHAT_ID": "JARVIS_OWNER_ID",
+          "ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY", "RESEND_API_KEY": "RESEND_API_KEY", "MAIL_FROM": "MAIL_FROM"}
+# The database too (same Supabase project), but only once Donna's table exists: before the DB release the app keeps its temp store.
+DB_COPY = {"DONNA_SUPABASE_URL": "HQ_SUPABASE_URL", "DONNA_SUPABASE_KEY": "HQ_SUPABASE_SERVICE_KEY"}
+REPORT_AT = (8, 20)     # Toronto time
+
+_lookup = None          # bot.get_vault_secret_id(name) -> secret id or None
+_http = None            # injectable for tests: (url, headers, body_bytes, method) -> (status, dict|bytes)
+
+
+class RailwayError(Exception):
+    pass
+
+
+def configure(lookup, http=None) -> None:
+    global _lookup, _http
+    _lookup, _http = lookup, http
+
+
+def _request(url: str, headers: dict, body: bytes | None, method: str):
+    """HTTPS only, never follows a redirect (the bearer token can't be carried to another origin): the hands' shared opener."""
+    if _http:
+        return _http(url, headers, body, method)
+    import hq_hands_adapters
+    st, data, _ = hq_hands_adapters.http(method, url, headers=headers, data=body, timeout=30)
+    return st, data
+
+
+def _secret(name: str) -> str | None:
+    sid = _lookup(name) if _lookup else None
+    return hq_hands.VAULT.get(sid) if sid else None
+
+
+def _gql(query: str, variables: dict, token: str | None = None) -> dict:
+    token = token or _secret(TOKEN_NAME)
+    if not token:
+        raise RailwayError("no Railway token yet: send /railway <token> (Railway > Account settings > Tokens)")
+    st, body = _request(API, {"Authorization": "Bearer " + token, "Content-Type": "application/json"}, json.dumps({"query": query, "variables": variables}).encode(), "POST")
+    if st != 200 or not isinstance(body, dict):
+        raise RailwayError(f"Railway answered {st}")
+    if body.get("errors"):
+        raise RailwayError("Railway refused: " + "; ".join(str(e.get("message", ""))[:120] for e in body["errors"])[:300])
+    return body.get("data") or {}
+
+
+def check_token(token: str) -> str:
+    """Prove the token can see the donna-hq project before keeping it."""
+    d = _gql("query($id: String!) { project(id: $id) { name } }", {"id": SERVICES["donna-hq"]["project"]}, token)
+    name = (d.get("project") or {}).get("name")
+    if not name:
+        raise RailwayError("that token cannot see the Donna project")
+    return name
+
+
+def set_vars(service: str, values: dict) -> None:
+    s = SERVICES[service]
+    for k in values:
+        if k not in KEYS and k not in GENERATED and k not in COPIED and k not in DB_COPY and k != "PUBLIC_URL":
+            raise RailwayError(f"{k} is not a key Jarvis may set")
+    _gql("mutation($input: VariableCollectionUpsertInput!) { variableCollectionUpsert(input: $input) }",
+         {"input": {"projectId": s["project"], "environmentId": s["environment"], "serviceId": s["service"], "variables": values, "replace": False, "skipDeploys": False}})
+
+
+def store(name: str, value: str, note: str) -> None:
+    hq_hands.VAULT.store(name, hq_hands.A.Secret(value), note)
+
+
+def save_token(token: str) -> str:
+    project = check_token(token)
+    store(TOKEN_NAME, token, "Railway API token (Jarvis sets keys on Donna's server)")
+    return project
+
+
+def donna_table_ready() -> bool:
+    """True when the ws_donna_app_records table answers (the DB release has run)."""
+    import os
+    url, key = os.environ.get("HQ_SUPABASE_URL"), os.environ.get("HQ_SUPABASE_SERVICE_KEY")
+    if not url or not key:
+        return False
+    try:
+        st, _ = _request(url.rstrip("/") + "/rest/v1/ws_donna_app_records?select=id&limit=1", {"apikey": key, "Authorization": "Bearer " + key}, None, "GET")
+        return st == 200
+    except Exception:
+        return False
+
+
+def bootstrap() -> list[str]:
+    """Donna's own internal keys: generated here, kept in the vault, set on donna-hq. Never shown to anyone.
+    Also copies what Jarvis already has (Telegram, Claude, email, and the database once Donna's table exists)."""
+    values, made = {}, []
+    for name in GENERATED:
+        v = _secret("donna-hq/" + name)
+        if not v:
+            v = secrets.token_urlsafe(32 if name == "DONNA_APP_KEY" else 36)
+            store("donna-hq/" + name, v, f"{name} for the Donna app (generated by Jarvis)")
+            made.append(name)
+        values[name] = v
+    values["PUBLIC_URL"] = SERVICES["donna-hq"]["url"]
+    import os
+    for name, src in COPIED.items():
+        if os.environ.get(src):
+            values[name] = os.environ[src]
+    if donna_table_ready():
+        for name, src in DB_COPY.items():
+            values[name] = os.environ[src]
+    set_vars("donna-hq", values)
+    return made
+
+
+def set_key(name: str, value: str) -> str:
+    name = name.strip().upper()
+    if name not in KEYS:
+        raise RailwayError(f"I can only set these: {', '.join(sorted(KEYS))}")
+    value = value.strip()
+    if not value or len(value) > 4000:
+        raise RailwayError("that value is empty or too long")
+    store(f"{KEYS[name]}/{name}", value, f"{name} (owner pasted in Telegram)")
+    set_vars(KEYS[name], {name: value})
+    return KEYS[name]
+
+
+def donna_api(method: str, path: str, body: dict | None = None):
+    token = _secret("donna-hq/DONNA_ADMIN_TOKEN")
+    if not token:
+        raise RailwayError("Donna's admin key isn't set yet: send /railway <token> first")
+    st, data = _request(SERVICES["donna-hq"]["url"] + "/api" + path, {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                        json.dumps(body).encode() if body is not None else None, method)
+    if st >= 400 or not isinstance(data, (dict, list)):
+        raise RailwayError(f"Donna app answered {st}" + (f": {data.get('error')}" if isinstance(data, dict) and data.get("error") else ""))
+    return data
+
+
+def launch_text() -> str:
+    l = donna_api("GET", "/admin/launch")
+    o = donna_api("GET", "/admin/office")
+    lines = [f"Donna launch: {l['ready']} of {l['total']} done"]
+    lines += [f"{'✅' if i['done'] else '⬜'} {i['label']}" + ("" if i["done"] else f" — {i['how']}") for i in l["items"]]
+    p = o.get("prospects", {})
+    lines += ["", f"Waiting for your OK: {o.get('approvals_waiting', 0)}", f"Prospects: {p.get('total', 0)} ({p.get('contacted', 0)} contacted, {p.get('replied', 0)} replied, {p.get('won', 0)} won)",
+              f"AI today: ${o.get('spent_today_cents', 0) / 100:.2f} of ${o.get('budget_cents', 0) / 100:.2f}"]
+    return "\n".join(lines)
+
+
+# ---- Jarvis above Donna: the daily report, his orders, and the note to the owner ------------------------------------
+_review = None          # injectable for tests: (report_text) -> {"orders": [...], "note": "..."}
+
+
+def review(report_text: str) -> dict:
+    """Jarvis reads Donna's report and decides up to 3 orders. No AI available -> no orders, the report still goes out."""
+    if _review:
+        return _review(report_text)
+    try:
+        import hq_engine
+        text = hq_engine._complete(hq_engine.TIER_MODEL["cheap"],
+            "You are Jarvis, chief of staff to Moe (owner of Donna.AI). Donna runs the Donna.AI office under you. Read her daily "
+            "report and give her at most 3 short orders, only where the report shows a need. Orders must be things she can do "
+            "herself: run one of her agents (scout, qualifier, writer, creator, renderer, analyst, health, backup, reflect), "
+            "find prospects (niche + city + count), pause or resume emails/prospecting/content, set a prospect's stage, "
+            "draft an offer, make a video, add a rule. Never order spending more, sending without Moe's approval, or anything "
+            "that breaks the rules in her memory. Return ONLY JSON: {\"orders\":[\"...\"],\"note\":\"one line for Moe\"}",
+            report_text[:6000], 500)[0]
+        start, end = text.find("{"), text.rfind("}")
+        out = json.loads(text[start:end + 1]) if start >= 0 else {}
+        return {"orders": [str(o)[:300] for o in (out.get("orders") or []) if str(o).strip()][:3], "note": str(out.get("note") or "")[:300]}
+    except Exception as e:
+        logger.warning("Jarvis review of Donna's report failed: %s", type(e).__name__)
+        return {"orders": [], "note": ""}
+
+
+def daily_round(force: bool = False) -> str | None:
+    """Claim today's report (Donna hands it out once a day), give orders, return the message for the owner."""
+    rep = donna_api("POST", "/admin/office/report/claim", {"by": "jarvis"})
+    if not rep.get("first") and not force:
+        return None
+    r = review(rep.get("text", ""))
+    done = []
+    for o in r["orders"]:
+        try:
+            ans = donna_api("POST", "/admin/office/chat", {"message": o, "from": "jarvis"})
+            done.append(f"• {o}\n  Donna: {str(ans.get('reply', ''))[:300]}")
+        except Exception as e:
+            done.append(f"• {o}\n  (didn't reach her: {e if isinstance(e, RailwayError) else type(e).__name__})")
+    parts = [f"Donna's daily report ({rep.get('day', '')})", "", rep.get("text", "")]
+    if r.get("note"):
+        parts += ["", "Jarvis: " + r["note"]]
+    if done:
+        parts += ["", "My orders to Donna:"] + done
+    return "\n".join(parts)
+
+
+async def daily_report_job(context) -> None:
+    import asyncio
+    import os
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    owner = os.environ.get("JARVIS_OWNER_ID")
+    now = datetime.now(ZoneInfo("America/Toronto"))
+    if not owner or (now.hour, now.minute) < REPORT_AT or not _secret("donna-hq/DONNA_ADMIN_TOKEN"):
+        return
+    try:
+        text = await asyncio.to_thread(daily_round)
+    except Exception as e:
+        logger.warning("Donna daily report failed: %s", type(e).__name__)
+        return
+    if text:
+        await context.bot.send_message(chat_id=int(owner), text=text[:4000])
+
+
+# ---- Telegram commands (owner only) --------------------------------------------------------------------------
+def _owner(update) -> bool:
+    import hq_commands
+    return hq_commands._owner(update)
+
+
+async def _reply(update, text: str) -> None:
+    await update.message.reply_text(text[:4000])
+
+
+async def _delete(update) -> None:
+    try:
+        await update.message.delete()      # keys must not stay in the chat
+    except Exception:
+        pass
+
+
+async def railway_cmd(update, context) -> None:
+    if not _owner(update):
+        return
+    import asyncio
+    args = list(context.args or [])
+    await _delete(update)
+    if not args:
+        await _reply(update, "Send /railway <token>. Make it in Railway: Account settings > Tokens > Create (no team). I'll delete your message and lock it away.")
+        return
+    try:
+        project = await asyncio.to_thread(save_token, args[0])
+        made = await asyncio.to_thread(bootstrap)
+        import os
+        copied = [n for n, src in COPIED.items() if os.environ.get(src)] + (list(DB_COPY) if await asyncio.to_thread(donna_table_ready) else [])
+        db = "database connected" if "DONNA_SUPABASE_URL" in copied else "database NOT connected yet (run the DB release, then /railway again)"
+        await _reply(update, f"Railway connected ({project}). Donna's internal keys are set{' (new: ' + ', '.join(made) + ')' if made else ''}; copied from me: "
+                             f"{', '.join(n for n in copied if not n.startswith('DONNA_SUPABASE')) or 'nothing'}; {db}. Her server is restarting. "
+                             "Still needed via /setkey: HEYGEN_API_KEY, FAL_KEY, ARK_API_KEY, CALCOM_API_KEY (her voice key goes in Railway directly).")
+    except Exception as e:
+        logger.warning("railway connect failed: %s", type(e).__name__)
+        await _reply(update, f"Couldn't connect Railway: {e if isinstance(e, RailwayError) else type(e).__name__}")
+
+
+async def setkey_cmd(update, context) -> None:
+    if not _owner(update):
+        return
+    import asyncio
+    args = list(context.args or [])
+    await _delete(update)
+    if len(args) < 2:
+        await _reply(update, "Send /setkey NAME value, e.g. /setkey ANTHROPIC_API_KEY sk-ant-... (I delete your message). Names: " + ", ".join(sorted(KEYS)))
+        return
+    try:
+        svc = await asyncio.to_thread(set_key, args[0], " ".join(args[1:]))
+        await _reply(update, f"{args[0].upper()} is set on {svc} and locked in the vault. The server restarts in about a minute; send /donnaapp to see the checklist.")
+    except Exception as e:
+        logger.warning("setkey failed: %s", type(e).__name__)
+        await _reply(update, f"Not set: {e if isinstance(e, RailwayError) else type(e).__name__}")
+
+
+async def donnaapp_cmd(update, context) -> None:
+    if not _owner(update):
+        return
+    import asyncio
+    try:
+        await _reply(update, await asyncio.to_thread(launch_text))
+    except Exception as e:
+        await _reply(update, f"Couldn't reach the Donna app: {e if isinstance(e, RailwayError) else type(e).__name__}")
+
+
+async def donnasay_cmd(update, context) -> None:
+    if not _owner(update):
+        return
+    import asyncio
+    msg = " ".join(context.args or []).strip()
+    if not msg:
+        await _reply(update, "Send /donnasay <message>. Start with \"rule:\" to teach her something permanently.")
+        return
+    try:
+        r = await asyncio.to_thread(donna_api, "POST", "/admin/office/chat", {"message": msg})
+        await _reply(update, "Donna: " + str(r.get("reply", "")))
+    except Exception as e:
+        await _reply(update, f"Couldn't reach Donna: {e if isinstance(e, RailwayError) else type(e).__name__}")
+
+
+async def donnareport_cmd(update, context) -> None:
+    if not _owner(update):
+        return
+    import asyncio
+    try:
+        rep = await asyncio.to_thread(donna_api, "GET", "/admin/office/report")
+        await _reply(update, f"Donna's report ({rep.get('day', '')})\n\n{rep.get('text', '')}")
+    except Exception as e:
+        await _reply(update, f"Couldn't reach Donna: {e if isinstance(e, RailwayError) else type(e).__name__}")
+
+
+def register(app, CommandHandler) -> None:
+    for name, fn in (("railway", railway_cmd), ("setkey", setkey_cmd), ("donnaapp", donnaapp_cmd), ("donnasay", donnasay_cmd),
+                     ("donnareport", donnareport_cmd)):
+        app.add_handler(CommandHandler(name, fn))
+    if getattr(app, "job_queue", None):
+        app.job_queue.run_repeating(daily_report_job, interval=1800, first=600, name="donna-daily-report")
