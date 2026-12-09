@@ -6,7 +6,11 @@ What it does (owner only, through Telegram):
   /setkey NAME value     the owner pastes a key (Anthropic, Resend, ElevenLabs...); the message is deleted, a copy goes to the
                          vault, and Jarvis sets it on the donna-hq service (Railway redeploys it).
   /donnaapp              Donna's launch checklist and office numbers, read from the Donna app.
-  /donnasay <message>    talk to Donna (her office chat); "rule: ..." teaches her.
+  /donnasay <message>    talk to Donna (her office chat); she acts on orders ("find 10 dentists in Kanata", "pause emails").
+  /donnareport           Donna's daily report right now.
+  Every morning (after 08:20 Toronto) Jarvis reads Donna's daily report, gives her up to 3 orders through her chat, and
+  sends the owner the report plus what he ordered. Her orders run from her fixed action list; anything that leaves the
+  building (emails, posts) still waits for the owner's approval in Donna HQ.
 
 Guard rails:
   - Only variable names on the KEYS list can be set, and only on the services listed in SERVICES.
@@ -34,8 +38,12 @@ KEYS = {name: "donna-hq" for name in (
     "COMFYUI_SELFHOST_URL", "COMFYUI_SELFHOST_TOKEN", "META_PAGE_TOKEN", "META_PAGE_ID", "META_IG_USER_ID", "META_APP_SECRET",
     "META_VERIFY_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN", "TIKTOK_ACCESS_TOKEN",
     "NETLIFY_FORM_SECRET", "HEYGEN_API_KEY", "FAL_KEY", "HF_CREDENTIALS", "ARK_API_KEY", "ARK_IMAGE_MODEL", "DONNA_SUPABASE_URL", "DONNA_SUPABASE_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
-    "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER", "RETELL_API_KEY", "CALCOM_API_KEY")}
+    "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER", "RETELL_API_KEY", "CALCOM_API_KEY",
+    "CALCOM_WEBHOOK_SECRET", "INBOUND_EMAIL_SECRET")}
 GENERATED = ("DONNA_APP_KEY", "DONNA_ADMIN_TOKEN")
+# Copied from Jarvis's own settings on /railway so Donna can ping the owner on Telegram (same bot, same owner chat).
+COPIED = {"TELEGRAM_BOT_TOKEN": "TELEGRAM_BOT_TOKEN", "DONNA_OWNER_CHAT_ID": "JARVIS_OWNER_ID"}
+REPORT_AT = (8, 20)     # Toronto time
 
 _lookup = None          # bot.get_vault_secret_id(name) -> secret id or None
 _http = None            # injectable for tests: (url, headers, body_bytes, method) -> (status, dict|bytes)
@@ -88,7 +96,7 @@ def check_token(token: str) -> str:
 def set_vars(service: str, values: dict) -> None:
     s = SERVICES[service]
     for k in values:
-        if k not in KEYS and k not in GENERATED and k != "PUBLIC_URL":
+        if k not in KEYS and k not in GENERATED and k not in COPIED and k != "PUBLIC_URL":
             raise RailwayError(f"{k} is not a key Jarvis may set")
     _gql("mutation($input: VariableCollectionUpsertInput!) { variableCollectionUpsert(input: $input) }",
          {"input": {"projectId": s["project"], "environmentId": s["environment"], "serviceId": s["service"], "variables": values, "replace": False, "skipDeploys": False}})
@@ -115,6 +123,10 @@ def bootstrap() -> list[str]:
             made.append(name)
         values[name] = v
     values["PUBLIC_URL"] = SERVICES["donna-hq"]["url"]
+    import os
+    for name, src in COPIED.items():
+        if os.environ.get(src):
+            values[name] = os.environ[src]
     set_vars("donna-hq", values)
     return made
 
@@ -151,6 +163,71 @@ def launch_text() -> str:
     lines += ["", f"Waiting for your OK: {o.get('approvals_waiting', 0)}", f"Prospects: {p.get('total', 0)} ({p.get('contacted', 0)} contacted, {p.get('replied', 0)} replied, {p.get('won', 0)} won)",
               f"AI today: ${o.get('spent_today_cents', 0) / 100:.2f} of ${o.get('budget_cents', 0) / 100:.2f}"]
     return "\n".join(lines)
+
+
+# ---- Jarvis above Donna: the daily report, his orders, and the note to the owner ------------------------------------
+_review = None          # injectable for tests: (report_text) -> {"orders": [...], "note": "..."}
+
+
+def review(report_text: str) -> dict:
+    """Jarvis reads Donna's report and decides up to 3 orders. No AI available -> no orders, the report still goes out."""
+    if _review:
+        return _review(report_text)
+    try:
+        import hq_engine
+        text = hq_engine._complete(hq_engine.TIER_MODEL["cheap"],
+            "You are Jarvis, chief of staff to Moe (owner of Donna.AI). Donna runs the Donna.AI office under you. Read her daily "
+            "report and give her at most 3 short orders, only where the report shows a need. Orders must be things she can do "
+            "herself: run one of her agents (scout, qualifier, writer, creator, renderer, analyst, health, backup, reflect), "
+            "find prospects (niche + city + count), pause or resume emails/prospecting/content, set a prospect's stage, "
+            "draft an offer, make a video, add a rule. Never order spending more, sending without Moe's approval, or anything "
+            "that breaks the rules in her memory. Return ONLY JSON: {\"orders\":[\"...\"],\"note\":\"one line for Moe\"}",
+            report_text[:6000], 500)[0]
+        start, end = text.find("{"), text.rfind("}")
+        out = json.loads(text[start:end + 1]) if start >= 0 else {}
+        return {"orders": [str(o)[:300] for o in (out.get("orders") or []) if str(o).strip()][:3], "note": str(out.get("note") or "")[:300]}
+    except Exception as e:
+        logger.warning("Jarvis review of Donna's report failed: %s", type(e).__name__)
+        return {"orders": [], "note": ""}
+
+
+def daily_round(force: bool = False) -> str | None:
+    """Claim today's report (Donna hands it out once a day), give orders, return the message for the owner."""
+    rep = donna_api("POST", "/admin/office/report/claim", {"by": "jarvis"})
+    if not rep.get("first") and not force:
+        return None
+    r = review(rep.get("text", ""))
+    done = []
+    for o in r["orders"]:
+        try:
+            ans = donna_api("POST", "/admin/office/chat", {"message": o, "from": "jarvis"})
+            done.append(f"• {o}\n  Donna: {str(ans.get('reply', ''))[:300]}")
+        except Exception as e:
+            done.append(f"• {o}\n  (didn't reach her: {e if isinstance(e, RailwayError) else type(e).__name__})")
+    parts = [f"Donna's daily report ({rep.get('day', '')})", "", rep.get("text", "")]
+    if r.get("note"):
+        parts += ["", "Jarvis: " + r["note"]]
+    if done:
+        parts += ["", "My orders to Donna:"] + done
+    return "\n".join(parts)
+
+
+async def daily_report_job(context) -> None:
+    import asyncio
+    import os
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    owner = os.environ.get("JARVIS_OWNER_ID")
+    now = datetime.now(ZoneInfo("America/Toronto"))
+    if not owner or (now.hour, now.minute) < REPORT_AT or not _secret("donna-hq/DONNA_ADMIN_TOKEN"):
+        return
+    try:
+        text = await asyncio.to_thread(daily_round)
+    except Exception as e:
+        logger.warning("Donna daily report failed: %s", type(e).__name__)
+        return
+    if text:
+        await context.bot.send_message(chat_id=int(owner), text=text[:4000])
 
 
 # ---- Telegram commands (owner only) --------------------------------------------------------------------------
@@ -230,6 +307,20 @@ async def donnasay_cmd(update, context) -> None:
         await _reply(update, f"Couldn't reach Donna: {e if isinstance(e, RailwayError) else type(e).__name__}")
 
 
+async def donnareport_cmd(update, context) -> None:
+    if not _owner(update):
+        return
+    import asyncio
+    try:
+        rep = await asyncio.to_thread(donna_api, "GET", "/admin/office/report")
+        await _reply(update, f"Donna's report ({rep.get('day', '')})\n\n{rep.get('text', '')}")
+    except Exception as e:
+        await _reply(update, f"Couldn't reach Donna: {e if isinstance(e, RailwayError) else type(e).__name__}")
+
+
 def register(app, CommandHandler) -> None:
-    for name, fn in (("railway", railway_cmd), ("setkey", setkey_cmd), ("donnaapp", donnaapp_cmd), ("donnasay", donnasay_cmd)):
+    for name, fn in (("railway", railway_cmd), ("setkey", setkey_cmd), ("donnaapp", donnaapp_cmd), ("donnasay", donnasay_cmd),
+                     ("donnareport", donnareport_cmd)):
         app.add_handler(CommandHandler(name, fn))
+    if getattr(app, "job_queue", None):
+        app.job_queue.run_repeating(daily_report_job, interval=1800, first=600, name="donna-daily-report")

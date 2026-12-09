@@ -41,6 +41,9 @@ class RailwayTests(unittest.TestCase):
                 return 200, {"approvals_waiting": 2, "prospects": {"total": 5, "contacted": 2, "replied": 1, "won": 0}, "spent_today_cents": 37, "budget_cents": 500}
             if url.endswith("/api/admin/office/chat"):
                 return 200, {"reply": "Got it."}
+            if url.endswith("/api/admin/office/report/claim"):
+                self.claims = getattr(self, "claims", 0) + 1
+                return 200, {"first": self.claims == 1, "day": "2026-12-09", "text": "Waiting for your OK: 2.\nHealth: 1 problem(s): 2 video(s) failed today"}
             return 404, {"error": "no"}
         R.configure(lambda name: self.vault.index.get(name), http)
 
@@ -87,6 +90,30 @@ class RailwayTests(unittest.TestCase):
         admin = [c for c in self.calls if c[0].endswith("/api/admin/launch")][0][1]["Authorization"]
         self.assertEqual(admin, "Bearer " + self.vault.get(self.vault.index["donna-hq/DONNA_ADMIN_TOKEN"]))
         self.assertEqual(R.donna_api("POST", "/admin/office/chat", {"message": "hi"})["reply"], "Got it.")
+
+    def test_bootstrap_copies_telegram_so_donna_can_ping_the_owner(self):
+        import os
+        old = {k: os.environ.get(k) for k in ("TELEGRAM_BOT_TOKEN", "JARVIS_OWNER_ID")}
+        os.environ["TELEGRAM_BOT_TOKEN"], os.environ["JARVIS_OWNER_ID"] = "123:abc", "777"
+        try:
+            R.save_token("good"); R.bootstrap()
+            v = [c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]][-1][2]["variables"]["input"]["variables"]
+            self.assertEqual((v["TELEGRAM_BOT_TOKEN"], v["DONNA_OWNER_CHAT_ID"]), ("123:abc", "777"))
+        finally:
+            for k, x in old.items():
+                os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+
+    def test_daily_round_once_a_day_with_orders(self):
+        R.save_token("good"); R.bootstrap()
+        R._review = lambda text: {"orders": ["run renderer"] if "failed" in text else [], "note": "Videos failed; I told her to retry."}
+        try:
+            msg = R.daily_round()
+            self.assertIn("Waiting for your OK: 2", msg); self.assertIn("My orders to Donna:", msg); self.assertIn("Donna: Got it.", msg)
+            chat = [c for c in self.calls if c[0].endswith("/api/admin/office/chat")][-1][2]
+            self.assertEqual(chat, {"message": "run renderer", "from": "jarvis"})
+            self.assertIsNone(R.daily_round(), "second claim the same day sends nothing")
+        finally:
+            R._review = None
 
     def test_commands_owner_only_and_delete_the_key_message(self):
         import hq_commands
