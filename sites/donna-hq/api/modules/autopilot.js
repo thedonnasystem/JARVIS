@@ -453,6 +453,33 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
   r.post('/admin/notify/test', async () => telegram('Donna here: messages to you are working.'), 'admin');
 
   // ---- agents + tick -------------------------------------------------------------------------------------------------
-  Object.assign(office().RUN, { health, backup, reflect });
+  // ---- strategist: Donna keeps herself expert (owner, Dec 8: "Donna should be automatically doing them and an expert in every field") ----
+  // Once a week she researches one field on the live web (rotating), writes what she learned into her memory as lessons the writer, the
+  // video writer and the reply drafter follow, and turns anything that would change how the office works into a proposal for the owner.
+  const FIELDS = [
+    'short-form video hooks, retention and posting for business accounts on Instagram Reels, TikTok and YouTube Shorts',
+    'cold email to small local businesses: subject lines, length, personalization, follow-up timing, deliverability, Canadian CASL rules',
+    'selling AI services to small business owners: objections (trust, data, cost, accuracy), what convinces them, how to run a 20-minute discovery call',
+    'landing page conversion for local service and B2B offers: copy, calls to action, speed, trust signals without fake reviews',
+    'consumer and buyer psychology that is ethical: loss aversion, specificity, social proof done honestly, real deadlines, reciprocity',
+    'premium brand aesthetics and personal-brand content for a sophisticated female founder persona',
+  ];
+  async function strategist() {
+    const s0 = await ctx.officeState(); const i = ((s0.flags || {}).strategist_i || 0) % FIELDS.length;
+    const field = FIELDS[i];
+    const res = await ctx.officeThink('strategist', `You are Donna's research desk. Donna.AI sells AI infrastructure to small local businesses in Ottawa (front desk, lead follow-up, automations, custom AI agents), and Donna is its AI face on social media. Research the field below on the live web (recent, credible sources). Keep only findings that would change what Donna does this week. Never invent numbers; cite the source name for any number. Nothing illegal or deceptive (no fake reviews, fake urgency, spam).\nWhat she already knows:\n${await ctx.officeRecall(field, 15)}`,
+      `Field: ${field}\nReturn ONLY JSON: {"lessons":["one concrete instruction per line, max 25 words, with source name if it uses a number"],"proposals":[{"title":"short","why":"one line","change":{"type":"rule","text":"..."}}]}  (3-6 lessons, at most 2 proposals)`, 1500, { web: { search: 4 } });
+    await ctx.officeSetState({ flags: { ...(s0.flags || {}), strategist_i: i + 1 } });
+    if (!res.ok) return { skipped: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error };
+    const o = ctx.officeJson(res.text) || {};
+    let n = 0, p = 0;
+    for (const l of (Array.isArray(o.lessons) ? o.lessons : []).slice(0, 6)) { if (l) { await ctx.officeRemember('lesson', L.str(l, 300), { topic: field.split(':')[0].slice(0, 60), source: 'strategist' }); n++; } }
+    for (const pr of (Array.isArray(o.proposals) ? o.proposals : []).slice(0, 2)) {
+      if (!pr || !pr.change || pr.change.type !== 'rule' || !pr.change.text) continue;
+      await notify('proposal', 'Idea: ' + L.str(pr.title, 120), `${L.str(pr.why, 300)}\nNew rule: ${L.str(pr.change.text, 400)}`, { change: { type: 'rule', text: L.str(pr.change.text, 500) }, key: `strat:${today()}:${p}` }); p++;
+    }
+    return { field: field.split(':')[0], lessons: n, proposals: p };
+  }
+  Object.assign(office().RUN, { health, backup, reflect, strategist });
   return { tick: pushPending, notify, health, backup, reflect, report, handleReply, act };
 };

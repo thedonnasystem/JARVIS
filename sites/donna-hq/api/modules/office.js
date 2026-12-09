@@ -16,7 +16,7 @@
 module.exports = (r, ctx) => {
   const { store, L, S } = ctx;
   const OFFICE = 'donna';
-  const AGENTS = ['scout', 'qualifier', 'writer', 'onboarding', 'manager', 'billing', 'briefing', 'creator', 'renderer', 'analyst', 'health', 'backup', 'reflect'];
+  const AGENTS = ['scout', 'qualifier', 'writer', 'onboarding', 'manager', 'billing', 'briefing', 'creator', 'renderer', 'analyst', 'health', 'backup', 'reflect', 'strategist'];
   const KINDS = { outreach_email: 'First email to a prospect', followup_email: 'Follow-up to a prospect', offer_email: 'Offer to a prospect', client_welcome: 'Welcome + app access for a new client', client_report: 'Weekly report to a client', payment_reminder: 'Payment reminder to a client', reply_email: 'Reply to a prospect who wrote back', content_post: 'Social post (Donna video + caption)' };
   const AUTO_STREAK = 20, AUTO_RATE = 0.9;
   let seqN = 0; const seq = () => String(Date.now() * 1000 + (seqN++ % 1000)).padStart(17, '0');
@@ -424,7 +424,7 @@ module.exports = (r, ctx) => {
   RUN.creator = async () => (ctx.mod.studio ? ctx.mod.studio.createPosts() : { skipped: 'studio not loaded' });
   RUN.analyst = async () => (ctx.mod.studio ? ctx.mod.studio.analyze() : { skipped: 'studio not loaded' });
   RUN.renderer = async () => (ctx.mod.studio ? ctx.mod.studio.renderQueue() : { skipped: 'studio not loaded' });
-  const CADENCE_MIN = { health: 60, backup: 24 * 60, reflect: 7 * 24 * 60, analyst: 12 * 60, creator: 24 * 60, renderer: 10, scout: 24 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
+  const CADENCE_MIN = { strategist: 7 * 24 * 60, health: 60, backup: 24 * 60, reflect: 7 * 24 * 60, analyst: 12 * 60, creator: 24 * 60, renderer: 10, scout: 24 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
   async function runAgent(name, force = false) {
     if (!RUN[name]) throw L.notFound('no such agent');
     const st = await settings(); if (!force && !st.agents[name]) return { skipped: 'agent switched off' };

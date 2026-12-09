@@ -29,6 +29,7 @@ function fakeWorld() {
         else text = JSON.stringify({ reply: 'Nothing to do.', actions: [] });
       } else if (sys.includes('prospect scout')) text = JSON.stringify([{ company: 'Kanata Smiles', website: 'https://kanatasmiles.example', phone: '613-555-0199', city: 'Kanata', why: 'small clinic' }]);
       else if (sys.includes('A prospect replied')) text = JSON.stringify({ intent: 'interested', summary: 'Wants to see a demo next week', reply: 'Happy to show you. Pick a time here.' });
+      else if (sys.includes("Donna's research desk")) text = JSON.stringify({ lessons: ['Put the hook in the first 2 seconds; no intro.', 'Burn captions in: most views start muted.'], proposals: [{ title: 'Captions', why: 'muted viewing', change: { type: 'rule', text: 'Every video script must work with the sound off.' } }] });
       else if (sys.includes('reviewing your own week')) text = JSON.stringify({ summary: 'Quiet week. 1 reply.', proposals: [{ title: 'Scout more', why: 'only 1 found', change: { type: 'setting', path: 'targets.per_day', value: 15 } }, { title: 'Bad one', why: 'x', change: { type: 'setting', path: 'budget.daily_cents', value: 99999 } }, { title: 'Shorter emails', why: 'edits', change: { type: 'rule', text: 'Keep first emails under 80 words.' } }] });
       return j({ content: [{ type: 'text', text }], usage: { input_tokens: 500, output_tokens: 100 } });
     }
@@ -234,5 +235,17 @@ test('free brain: inside jobs run on free models, research stays on Claude, cold
     const before = t.w.sent.filter(s => s.url.includes('anthropic')).length;
     await t.call('POST', '/admin/office/chat', { message: 'hello again' });
     assert.equal(t.w.sent.filter(s => s.url.includes('anthropic')).length, before + 1);
+  } finally { await t.close(); }
+});
+
+test('strategist: weekly web research becomes lessons in her memory + a proposal, rotating fields', async () => {
+  const t = await boot();
+  try {
+    const r = (await t.call('POST', '/admin/office/run/strategist')).body;
+    assert.equal(r.lessons, 2); assert.equal(r.proposals, 1);
+    const req = JSON.parse(t.w.sent.find(s => s.url.includes('anthropic') && s.opt.body.includes('research desk')).opt.body);
+    assert.ok(req.tools && req.tools.some(x => x.name === 'web_search'), 'uses live web search');
+    assert.ok((await t.call('GET', '/admin/office/brain')).body.some(b => b.kind === 'lesson' && /first 2 seconds/.test(b.text)));
+    assert.equal((await t.call('POST', '/admin/office/run/strategist')).body.field.startsWith('cold email'), true, 'next week: next field');
   } finally { await t.close(); }
 });
