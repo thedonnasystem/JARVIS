@@ -279,6 +279,7 @@ module.exports = (r, ctx) => {
     const ok = n => { const e = ENGINES[n]; return e.provider === 'heygen' ? have.heygen : e.provider === 'higgsfield' ? have.higgsfield : have.fal; };
     const usable = chain.filter(ok);
     if (!usable.length) return null;
+    if (post.bakeoff) return usable[0] === first ? engineFor(st, first) : null;   // a side-by-side test must use the engine it is testing
     return engineFor(st, (post.tries || 0) >= 2 && usable.length > 1 ? usable[1] : usable[0]);
   }
   async function falSubmit(key, model, input) {
@@ -431,8 +432,10 @@ module.exports = (r, ctx) => {
   }
   async function failPost(post, error) {
     const tries = (post.tries || 0) + 1;
-    await store.update(OFFICE, 'posts', post.id, tries < 4 ? { status: 'queued_render', tries, error } : { status: 'failed', tries, error });
-    if (tries >= 4 && ctx.notify) await ctx.notify('alert', `A video failed 4 times: "${L.str(post.hook, 60)}"`, `Last error: ${L.str(error, 300)}. Every backup engine was tried.`, { key: 'post-failed:' + post.id });
+    const errors = [...(post.errors || []), { at: ctx.now(), engine: post.engine || post.planned_engine || null, error: L.str(error, 300) }].slice(-6);
+    const max = post.bakeoff ? 2 : 4;
+    await store.update(OFFICE, 'posts', post.id, tries < max ? { status: 'queued_render', tries, error, errors } : { status: 'failed', tries, error, errors });
+    if (tries >= max && !post.bakeoff && ctx.notify) await ctx.notify('alert', `A video failed 4 times: "${L.str(post.hook, 60)}"`, `Last error: ${L.str(error, 300)}. Every backup engine was tried.`, { key: 'post-failed:' + post.id });
   }
   // Which video model the worker has loaded: the talking head (24 GB+) or the 5B clips (16 GB).
   async function workerMode(w) {
