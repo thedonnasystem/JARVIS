@@ -746,6 +746,7 @@ table	waterfall_policy	-	-	delete,insert,references,select,trigger,truncate,upda
 table	web_messages	delete,insert,references,select,trigger,truncate,update	delete,insert,references,select,trigger,truncate,update	delete,insert,references,select,trigger,truncate,update	rls=true		-
 table	ws_approved_terms	-	-	select	rls=true		-
 table	ws_campaigns	-	-	select	rls=true		-
+table	ws_donna_app_records	-	-	delete,insert,references,select,trigger,truncate,update	rls=true		-
 table	ws_fixed_phrases	-	-	select	rls=true		-
 table	ws_leads	-	-	select	rls=true		-
 table	ws_ledger	-	-	select	rls=true		-
