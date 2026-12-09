@@ -16,7 +16,7 @@
   },
   "meta": {
     "title": "Donna.AI | Revenue growth and loss-prevention infrastructure",
-    "description": "Donna.AI finds where your business is losing revenue (missed calls, slow follow-up, forgotten quotes, no-shows, busywork) and builds the AI that plugs the leaks and grows what's left. Free 20-min Revenue Leak Audit. Plans from $197 a month."
+    "description": "Donna.AI designs, builds and runs AI infrastructure for growing businesses: AI front desk, lead follow-up, automation and custom AI agents. Free 20-min Revenue Leak Audit."
   },
   "links": {
     "booking": "https://cal.com/donna-system-md3ehh/free-ai-consultation",
@@ -30,10 +30,10 @@
     "calculator"
   ],
   "hero": {
-    "tagline": "Revenue growth & loss-prevention infrastructure",
+    "tagline": "AI infrastructure for growing businesses",
     "title": "Stop losing revenue",
     "title_accent": "you've already earned.",
-    "subtitle": "AI that answers, follows up, books and handles the busywork. Built around your business. Done for you.",
+    "subtitle": "We design, build and run the AI systems that answer, follow up, book and automate across your entire business. Done for you, end to end.",
     "offer": "Free 20-min Revenue Leak Audit · Free setup until December 31",
     "foot": "Free 20-min Revenue Leak Audit",
     "deadline": "2026-12-31T23:59:59-05:00"
@@ -737,20 +737,22 @@
   "meet": {
     "tagline": "Meet Donna",
     "title": "I'm Donna.",
-    "text": "The AI behind Donna.AI. I find where your business is losing money, then I build the AI that fixes it and run it for you.",
+    "text": "The AI behind Donna.AI. I find where your business is losing money, then our team builds the AI systems that fix it, and runs them for you every day.",
     "builds": [
-      "AI front desk",
-      "Lead follow-up",
-      "Automations",
-      "Custom AI agents"
+      "AI front desk & voice agents",
+      "Lead capture & follow-up",
+      "Workflow automation",
+      "Custom AI agents",
+      "CRM & system integrations",
+      "24/7 monitoring & improvement"
     ],
     "photo": "/brand/donna-meet.webp",
     "photo_alt": "Donna, the AI face of Donna.AI",
     "talk_label": "Talk to Donna now",
     "trust": [
+      "One team designs, builds and runs everything.",
       "You approve everything before it goes live.",
-      "Month-to-month. No long contracts.",
-      "Plans from $197 a month."
+      "Month-to-month. No long contracts."
     ]
   },
   "book": {
