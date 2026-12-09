@@ -15,6 +15,11 @@ module.exports = (r, ctx) => {
   const { store, L } = ctx;
   const OFFICE = 'donna';
   const WF = path.join(__dirname, '..', '..', 'studio', 'wan22_s2v_14b.json');
+  // Free 16 GB GPUs (Kaggle T4) can't run the 14B talking-head model: they use Wan 2.2 5B image-to-video clips of Donna
+  // with her full voice track laid over them (voiceover style, no lip-sync).
+  const WF_I2V = path.join(__dirname, '..', '..', 'studio', 'wan22_ti2v_5b_i2v.json');
+  const S2V_FILE = 'wan2.2_s2v_14B_fp8_scaled.safetensors', I2V_FILE = 'wan2.2_ti2v_5B_fp16.safetensors';
+  const I2V_FPS = 24, I2V_FRAMES = 121;   // about 5 s per clip
   const FPS = 16, MAX_FRAMES = 77, W = 480, H = 832;
   const NEG = 'low quality, blurry, distorted face, extra fingers, deformed hands, static, subtitles, watermark';
   const PLATFORMS = ['instagram', 'facebook', 'youtube', 'tiktok'];
@@ -153,9 +158,20 @@ module.exports = (r, ctx) => {
     const tries = (post.tries || 0) + 1;
     await store.update(OFFICE, 'posts', post.id, tries < 3 ? { status: 'queued_render', tries, error } : { status: 'failed', tries, error });
   }
+  // Which video model the worker has loaded: the talking head (24 GB+) or the 5B clips (16 GB).
+  async function workerMode(w) {
+    try {
+      const res = await fetchImpl(w.base + '/object_info/UNETLoader', { headers: w.auth });
+      const names = JSON.stringify(await res.json());
+      if (names.includes(S2V_FILE)) return 's2v';
+      if (names.includes(I2V_FILE)) return 'i2v';
+    } catch { /* unknown: fall back to the cheap one */ }
+    return 'i2v';
+  }
   async function submit(w, st, post) {
     const img = await getMedia(st.persona.image_media_id); if (!img) throw new Error('character image missing');
     const ref = await upload(w, img.buf, 'donna_ref' + extOf(img.mime), img.mime);
+    if ((await workerMode(w)) === 'i2v') return submitI2V(w, st, post, ref);
     const graph = JSON.parse(fs.readFileSync(WF, 'utf8'));
     const jobs = [];
     const seed = parseInt(crypto.createHash('sha256').update('donna|' + st.persona.look).digest('hex').slice(0, 8), 16);
@@ -168,7 +184,22 @@ module.exports = (r, ctx) => {
       if (!res.ok) throw new Error('worker refused the job ' + res.status + ' ' + (await res.text()).slice(0, 200));
       jobs.push({ prompt_id: (await res.json()).prompt_id, seconds: v.seconds, done: false });
     }
-    await store.update(OFFICE, 'posts', post.id, { status: 'rendering', jobs, submitted_at: ctx.now(), error: null });
+    await store.update(OFFICE, 'posts', post.id, { status: 'rendering', mode: 's2v', jobs, submitted_at: ctx.now(), error: null });
+  }
+  async function submitI2V(w, st, post, ref) {
+    const v = await speak(post.script, st.persona.voice);
+    const voice_media_id = await putMedia(v.buf, v.mime, 'voice ' + post.id);
+    const clips = Math.max(1, Math.min(6, Math.ceil(v.seconds / (I2V_FRAMES / I2V_FPS))));
+    const graph = JSON.parse(fs.readFileSync(WF_I2V, 'utf8'));
+    const gestures = ['talking to camera, warm smile', 'leaning in slightly, explaining with her hands', 'nodding, confident expression', 'glancing at a laptop then back to camera', 'relaxed, friendly, slight head tilt', 'pointing gently toward the camera, upbeat'];
+    const jobs = [];
+    for (let i = 0; i < clips; i++) {
+      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. ${gestures[i % gestures.length]}. Vertical selfie video, realistic, natural light.`.slice(0, 2000), negative: NEG, width: W, height: H, frames: I2V_FRAMES, fps: I2V_FPS, seed: 1000 + i, ref_image: ref });
+      const res = await fetchImpl(w.base + '/prompt', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: g, client_id: 'donna-' + post.id }) });
+      if (!res.ok) throw new Error('worker refused the job ' + res.status + ' ' + (await res.text()).slice(0, 200));
+      jobs.push({ prompt_id: (await res.json()).prompt_id, done: false });
+    }
+    await store.update(OFFICE, 'posts', post.id, { status: 'rendering', mode: 'i2v', jobs, voice_media_id, voice_seconds: v.seconds, submitted_at: ctx.now(), error: null });
   }
   async function poll(w, post) {
     const jobs = post.jobs || []; let changed = false;
@@ -186,7 +217,8 @@ module.exports = (r, ctx) => {
     }
     if (jobs.length && jobs.every(j => j.done)) {
       const parts = []; for (const j of jobs) parts.push((await getMedia(j.media_id)).buf);
-      const final = parts.length === 1 ? parts[0] : await concat(parts);
+      let final = parts.length === 1 ? parts[0] : await concat(parts);
+      if (post.mode === 'i2v') final = await withVoice(final, (await getMedia(post.voice_media_id)).buf, post.voice_seconds);
       const media_id = await putMedia(final, 'video/mp4', 'post ' + post.id);
       await store.update(OFFICE, 'posts', post.id, { status: 'ready', jobs, media_id, rendered_at: ctx.now() });
       const caption = `${post.caption}\n\n${(post.hashtags || []).map(h => '#' + h).join(' ')}`.trim();
@@ -199,6 +231,15 @@ module.exports = (r, ctx) => {
   }
   // Join chunks with ffmpeg (bundled via ffmpeg-static). Same codec settings per chunk, so a stream copy is enough.
   function ffmpegPath() { try { return require('ffmpeg-static'); } catch { return null; } }
+  // Lay the voice track over the joined clips and cut to the voice length (clips carry no audio of their own).
+  async function withVoice(video, audio, seconds) {
+    const bin = ffmpegPath(); if (!bin) throw new Error('ffmpeg not installed: cannot add the voice');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-vo-'));
+    const v = path.join(dir, 'v.mp4'), a = path.join(dir, 'a.audio'), out = path.join(dir, 'out.mp4');
+    fs.writeFileSync(v, video); fs.writeFileSync(a, audio);
+    await new Promise((res, rej) => execFile(bin, ['-y', '-i', v, '-i', a, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-t', String(Math.max(1, Math.ceil(seconds || 0) + 0.3)), '-movflags', '+faststart', out], { timeout: 120000 }, e => (e ? rej(new Error('adding the voice failed')) : res())));
+    const buf = fs.readFileSync(out); fs.rmSync(dir, { recursive: true, force: true }); return buf;
+  }
   async function concat(parts) {
     const bin = ffmpegPath(); if (!bin) throw new Error('ffmpeg not installed: cannot join video chunks');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'donna-cat-'));
@@ -261,7 +302,8 @@ module.exports = (r, ctx) => {
     const st = await settings(); const posts = await store.find(OFFICE, 'posts', {}, { limit: 500 });
     const conn = await connectedPlatforms();
     const voiceOk = st.persona.voice.provider === 'elevenlabs' ? !!(await ctx.integrations.connected(OFFICE, 'elevenlabs')) : true;
-    return { ...st, worker: await workerHealth(), voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
+    const w = await worker(); const health = await workerHealth();
+    return { ...st, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
       counts: ['queued_render', 'rendering', 'waiting_approval', 'published', 'failed'].reduce((m, s) => ({ ...m, [s]: posts.filter(x => x.status === s).length }), {}) };
   }, 'admin');
   r.patch('/admin/studio/settings', async ({ body }) => {

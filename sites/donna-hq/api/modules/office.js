@@ -262,7 +262,7 @@ module.exports = (r, ctx) => {
       if (drafted >= 5) break;
       if (!c.email || open.has(c.id) || c.unsubscribed || c.replied || ['Lost', 'Won'].includes(c.stage)) continue;
       let kind = null, extra = '';
-      if (c.stage === 'New' && c.qualified_at && (c.score || 0) >= st.targets.min_score && !c.emails_sent) kind = 'outreach_email';
+      if (c.stage === 'New' && c.qualified_at && (c.score || 0) >= st.targets.min_score && !c.emails_sent) { kind = 'outreach_email'; if (c.inbound) extra = `They contacted us through our website and wrote: "${(c.inquiry || '').slice(0, 800)}". Reply to what they asked, warmly, and offer the free 20-min AI consultation.`; }
       else if (c.stage === 'Contacted' && c.last_email_at && !c.replied) {
         const days = (now - Date.parse(c.last_email_at)) / 864e5;
         if ((c.emails_sent || 0) === 1 && days >= 3) { kind = 'followup_email'; extra = 'This is follow-up #1 (3 days later): short, friendly bump.'; }

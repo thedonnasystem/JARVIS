@@ -41,6 +41,29 @@ module.exports = (r, ctx) => {
     };
   }, 'admin');
   r.patch('/admin/upsell-requests/:id', async ({ params, body }) => { const x = await store.update(S.SYSTEM, 'upsell_requests', params.id, { status: L.str(body.status, 20) || 'done' }); if (!x) throw L.notFound(); return x; }, 'admin');
+  // Launch checklist: everything Donna needs to run for real, in order, with where each thing is set.
+  r.get('/admin/launch', async () => {
+    const I = n => ctx.integrations.connected('donna', n).then(Boolean);
+    const o = ctx.officeSettings ? await ctx.officeSettings() : { sender: {}, targets: { niches: [] } };
+    const st = ctx.mod.studio ? await ctx.mod.studio.settings() : { persona: {} };
+    const items = [
+      ['Database (keeps all data)', store.kind === 'supabase', 'Merge PR #68 + run the DB release, then Railway: DONNA_SUPABASE_URL + DONNA_SUPABASE_KEY'],
+      ['App key (locks client keys)', !!L.appKey(ctx.env), 'Railway: DONNA_APP_KEY = any 40+ random characters'],
+      ['Donna\'s brain (AI)', await I('anthropic'), 'Railway: ANTHROPIC_API_KEY'],
+      ['Email sending', await I('resend'), 'Railway: RESEND_API_KEY + MAIL_FROM'],
+      ['Mailing address (P.O. box)', !!o.sender.address, 'HQ > Donna > Settings'],
+      ['Target niches', (o.targets.niches || []).length > 0, 'HQ > Donna > Settings'],
+      ['Website form -> leads', await I('netlify'), 'Netlify: Forms > notifications > outgoing webhook to /api/hooks/netlify/donna with a secret; Railway: NETLIFY_FORM_SECRET'],
+      ['Donna\'s character image', !!st.persona.image_media_id, 'HQ > Content'],
+      ['Donna\'s voice', st.persona.voice && st.persona.voice.provider === 'elevenlabs' ? await I('elevenlabs') : !!st.persona.voice, 'HQ > Content (ElevenLabs: ELEVENLABS_API_KEY)'],
+      ['Video studio (GPU worker)', await I('studio'), 'Start the Kaggle worker; Railway: COMFYUI_SELFHOST_URL + COMFYUI_SELFHOST_TOKEN'],
+      ['Facebook + Instagram', await I('meta'), 'Railway: META_PAGE_TOKEN + META_PAGE_ID + META_IG_USER_ID'],
+      ['YouTube', await I('youtube'), 'Railway: YOUTUBE_CLIENT_ID / SECRET / REFRESH_TOKEN'],
+      ['TikTok', await I('tiktok'), 'Railway: TIKTOK_ACCESS_TOKEN'],
+      ['Admin token (Jarvis access)', !!ctx.env.DONNA_ADMIN_TOKEN, 'Railway: DONNA_ADMIN_TOKEN = any 40+ random characters'],
+    ].map(([label, done, how]) => ({ label, done: !!done, how }));
+    return { ready: items.filter(i => i.done).length, total: items.length, items };
+  }, 'admin');
   r.get('/admin/health', async () => ({ store: store.kind, app_key: !!L.appKey(ctx.env), admin_token: !!ctx.env.DONNA_ADMIN_TOKEN, platform: Object.fromEntries((await ctx.integrations.status(S.SYSTEM)).map(i => [i.name, i.connected])) }), 'admin');
   r.post('/admin/tick', async () => ctx.runTick(), 'admin');
 
@@ -55,6 +78,33 @@ module.exports = (r, ctx) => {
     if (body.message) await store.insert(params.biz, 'notes', { contact_id: contact.id, text: L.str(body.message, 2000), by: 'website form' });
     return { ok: true };
   }, 'public');
+
+  // Netlify website form -> lead. Netlify "Outgoing webhook" notification, signed with a JWS secret (HS256 JWT whose
+  // sha256 claim is the body hash). Inquiry = implied consent; the unticked marketing box = express consent.
+  function jwsOk(secret, raw, token) {
+    const [h, p, s] = String(token || '').split('.'); if (!h || !p || !s) return false;
+    const want = require('crypto').createHmac('sha256', secret).update(h + '.' + p).digest('base64url');
+    if (!L.eq(want, s)) return false;
+    try { const claims = JSON.parse(Buffer.from(p, 'base64url').toString()); return claims.iss === 'netlify' && claims.sha256 === require('crypto').createHash('sha256').update(raw).digest('hex'); } catch { return false; }
+  }
+  r.post('/hooks/netlify/:biz', async ({ params, body, raw, req }) => {
+    const b = await ctx.settings(params.biz); if (!b) throw L.notFound();
+    const c = await ctx.integrations.creds(params.biz, 'netlify');
+    if (!c.webhook_secret) throw new L.HttpError(503, 'netlify not connected');
+    if (!jwsOk(c.webhook_secret, raw, req.headers['x-webhook-signature'])) throw new L.HttpError(403, 'bad signature');
+    const d = body.data || {};
+    if (d['bot-field']) return { ok: true };
+    if (!L.phone(d.phone) && !L.email(d.email)) return { ok: true, ignored: 'no phone or email' };
+    const express = String(d.marketing_consent || '').toLowerCase() === 'yes';
+    const { contact } = await ctx.upsertContact(params.biz, { name: d.name, phone: d.phone, email: d.email, source: 'form', tags: ['website'] });
+    const patch = { company: L.str(d.business, 160) || contact.company || null, inquiry: L.str(d.message, 2000) || null,
+      consent: { ...(contact.consent || {}), sms: express ? 'express' : 'implied', email: express ? 'express' : 'inquiry', source: 'website form' + (d.consent_version ? ' v' + d.consent_version : ''), at: ctx.now() } };
+    if (params.biz === 'donna') Object.assign(patch, { tags: [...new Set([...(contact.tags || []), 'prospect', 'inbound'])], inbound: true, qualified_at: ctx.now(), score: 90, fit_reason: 'They contacted us through the website', stage: contact.stage || 'New' });
+    await store.update(params.biz, 'contacts', contact.id, patch);
+    if (d.message) await store.insert(params.biz, 'notes', { contact_id: contact.id, text: L.str(d.message, 2000), by: 'website form' });
+    if (params.biz === 'donna') await store.insert('donna', 'office_inbox', { kind: 'inquiry', title: `New website inquiry: ${d.name || d.business || d.email || d.phone}`, detail: L.str(d.message, 300) || '', ref: contact.id, status: 'open' });
+    return { ok: true };
+  }, 'hook');
 
   // Donna's own business is the first tenant: her own leads, calls and bookings run on the same system she sells.
   ctx.ensureDonna = async () => {

@@ -15,7 +15,7 @@ const CHUNK = fs.readFileSync(path.join(__dirname, 'fixtures', 'chunk.mp4'));
 const WAV = fs.readFileSync(path.join(__dirname, 'fixtures', 'voice.wav'));
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), crypto.randomBytes(3000)]);
 
-function world() {
+function world(mode = 's2v') {
   const calls = []; let pid = 0;
   const reply = (body, status = 200, bin) => ({ ok: status < 400, status, text: async () => (bin ? '' : JSON.stringify(body)), json: async () => body, arrayBuffer: async () => bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length) });
   const fetchImpl = async (url, opt = {}) => {
@@ -26,9 +26,10 @@ function world() {
     }
     if (url.startsWith('https://worker.test')) {
       if (url.endsWith('/fz/health')) return reply({ ok: true });
+      if (url.endsWith('/object_info/UNETLoader')) return reply({ UNETLoader: { input: { required: { unet_name: [[mode === 's2v' ? 'wan2.2_s2v_14B_fp8_scaled.safetensors' : 'wan2.2_ti2v_5B_fp16.safetensors']] } } } });
       if (url.endsWith('/upload/image')) return reply({ name: 'up_' + calls.length });
       if (url.endsWith('/fz/tts')) return reply(null, 200, WAV);
-      if (url.endsWith('/prompt')) { const g = JSON.parse(opt.body).prompt; assert.equal(g['11'].inputs.width, 480); assert.ok(g['11'].inputs.length <= 77); return reply({ prompt_id: 'p' + (++pid) }); }
+      if (url.endsWith('/prompt')) { const g = JSON.parse(opt.body).prompt; if (g['11']) { assert.equal(g['11'].inputs.width, 480); assert.ok(g['11'].inputs.length <= 77); } else { assert.deepEqual(g['55'].inputs.start_image, ['70', 0]); assert.equal(g['70'].class_type, 'LoadImage'); } return reply({ prompt_id: 'p' + (++pid) }); }
       if (url.includes('/history/')) { const id = url.split('/history/')[1]; return reply({ [id]: { status: { status_str: 'success' }, outputs: { 15: { videos: [{ filename: id + '.mp4', subfolder: 'video', type: 'output' }] } } } }); }
       if (url.includes('/view?')) return reply(null, 200, CHUNK);
     }
@@ -47,9 +48,9 @@ function world() {
   return { calls, fetchImpl };
 }
 
-async function boot(env = {}) {
+async function boot(env = {}, mode = 's2v') {
   let now = '2026-12-08T15:00:00.000Z';
-  const w = world();
+  const w = world(mode);
   const api = createApi({ store: new MemoryStore(), fetchImpl: w.fetchImpl, clock: () => now,
     env: { NODE_ENV: 'test', DONNA_ADMIN_TOKEN: ADMIN, DONNA_APP_KEY: crypto.randomBytes(32).toString('base64'), ANTHROPIC_API_KEY: 'sk', PUBLIC_URL: 'https://hq.test',
       COMFYUI_SELFHOST_URL: 'https://worker.test', COMFYUI_SELFHOST_TOKEN: 'wt', ...env } });
@@ -131,5 +132,22 @@ test('voice options from ElevenLabs, owner picks one, renders use it', async () 
     assert.ok(!t.w.calls.some(c => c.url.endsWith('/fz/tts')), 'paid voice used, not the free one');
     const st = (await t.call('GET', '/admin/studio')).body;
     assert.equal(st.worker.up, true); assert.equal(st.voice_ready, true);
+  } finally { await t.close(); }
+});
+
+test('free 16 GB worker: voiceover-style video (5B clips of Donna + her full voice track)', async () => {
+  const t = await boot({}, 'i2v');
+  try {
+    await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
+    await t.call('POST', '/admin/studio/posts', { idea: 'missed calls' });
+    await t.call('POST', '/admin/office/run/renderer');
+    let [p] = (await t.call('GET', '/admin/studio/posts')).body;
+    assert.equal(p.mode, 'i2v'); assert.ok(p.voice_media_id); assert.equal(p.jobs.length, 1, '2 s of voice -> one 5 s clip');
+    await t.call('POST', '/admin/office/run/renderer');
+    [p] = (await t.call('GET', '/admin/studio/posts')).body;
+    assert.equal(p.status, 'waiting_approval');
+    const vid = await t.call('GET', '/admin/media/' + p.media_id);
+    assert.equal(vid.type, 'video/mp4');
+    assert.equal((await t.call('GET', '/admin/studio')).body.worker.mode, 'i2v');
   } finally { await t.close(); }
 });

@@ -10,13 +10,14 @@ const CATALOG = {
   retell:    { label: 'Retell (AI voice receptionist)', secret: ['api_key'], config: ['agent_id', 'from_number'], env: { api_key: 'RETELL_API_KEY', agent_id: 'RETELL_AGENT_ID', from_number: 'RETELL_FROM_NUMBER' } },
   calcom:    { label: 'Cal.com (bookings)', secret: ['api_key'], config: ['event_type_id'], env: { api_key: 'CALCOM_API_KEY' } },
   setmore:   { label: 'Setmore (bookings)', secret: ['refresh_token'], config: ['service_key', 'staff_key'], env: {} },
-  meta:      { label: 'Meta (Facebook/Instagram inbox, posting, ads)', secret: ['page_token', 'app_secret', 'ads_token'], config: ['page_id', 'ig_user_id', 'ad_account_id', 'verify_token'], env: { app_secret: 'META_APP_SECRET', verify_token: 'META_VERIFY_TOKEN' } },
+  meta:      { label: 'Meta (Facebook/Instagram inbox, posting, ads)', secret: ['page_token', 'app_secret', 'ads_token'], config: ['page_id', 'ig_user_id', 'ad_account_id', 'verify_token'], env: { app_secret: 'META_APP_SECRET', verify_token: 'META_VERIFY_TOKEN', page_token: 'META_PAGE_TOKEN', page_id: 'META_PAGE_ID', ig_user_id: 'META_IG_USER_ID' } },
   stripe:    { label: 'Stripe (card on file, invoices)', secret: ['secret_key', 'webhook_secret'], config: [], env: { secret_key: 'STRIPE_SECRET_KEY', webhook_secret: 'STRIPE_WEBHOOK_SECRET' } },
   anthropic: { label: 'Anthropic (Ask Donna, summaries)', secret: ['api_key'], config: ['model'], env: { api_key: 'ANTHROPIC_API_KEY', model: 'DONNA_AI_MODEL' } },
   elevenlabs: { label: 'ElevenLabs (Donna\'s voice)', secret: ['api_key'], config: ['voice_id'], env: { api_key: 'ELEVENLABS_API_KEY', voice_id: 'ELEVENLABS_VOICE_ID' } },
   studio:    { label: 'Creative studio GPU worker (free video)', secret: ['token'], config: ['url'], env: { url: 'COMFYUI_SELFHOST_URL', token: 'COMFYUI_SELFHOST_TOKEN' } },
   youtube:   { label: 'YouTube Shorts', secret: ['client_secret', 'refresh_token'], config: ['client_id'], env: { client_id: 'YOUTUBE_CLIENT_ID', client_secret: 'YOUTUBE_CLIENT_SECRET', refresh_token: 'YOUTUBE_REFRESH_TOKEN' } },
   tiktok:    { label: 'TikTok', secret: ['access_token'], config: ['privacy'], env: { access_token: 'TIKTOK_ACCESS_TOKEN' } },
+  netlify:   { label: 'Netlify website forms', secret: ['webhook_secret'], config: [], env: { webhook_secret: 'NETLIFY_FORM_SECRET' } },
   resend:    { label: 'Resend (email)', secret: ['api_key'], config: ['from'], env: { api_key: 'RESEND_API_KEY', from: 'MAIL_FROM' } },
 };
 

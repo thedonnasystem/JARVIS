@@ -43,7 +43,7 @@ async function boot(env = {}) {
     const r = await fetch(base + p, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(auth ? { authorization: 'Bearer ' + ADMIN } : {}) }, body: body ? JSON.stringify(body) : undefined });
     const t = await r.text(); let b; try { b = JSON.parse(t); } catch { b = t; } return { status: r.status, body: b };
   };
-  return { api, w, call, setNow: v => (clock = v), close: () => new Promise(r => server.close(r)) };
+  return { api, w, call, base, setNow: v => (clock = v), close: () => new Promise(r => server.close(r)) };
 }
 const emails = w => w.sent.filter(s => s.url.includes('resend')).map(s => JSON.parse(s.opt.body));
 
@@ -198,5 +198,23 @@ test('manager + billing + briefing + tick', async () => {
     assert.ok('qualifier' in ticked);
     const again = await t.api.ctx.mod.office.tick();
     assert.ok(!('qualifier' in again), 'cadence respected');
+  } finally { await t.close(); }
+});
+
+test('website form (signed Netlify webhook) -> inbound lead -> inbox + reply draft about their question', async () => {
+  const t = await boot({ NETLIFY_FORM_SECRET: 'jws-secret' });
+  try {
+    const body = JSON.stringify({ form_name: 'contact', data: { name: 'Sara Lee', business: 'Lee Dental', email: 'sara@leedental.example', phone: '613-555-0177', message: 'Can Donna answer after-hours calls for a dental clinic?', marketing_consent: 'yes', consent_version: '3' } });
+    const sign = (secret) => { const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'); const p = Buffer.from(JSON.stringify({ iss: 'netlify', sha256: crypto.createHash('sha256').update(body).digest('hex') })).toString('base64url'); return `${h}.${p}.${crypto.createHmac('sha256', secret).update(h + '.' + p).digest('base64url')}`; };
+    const post = (sig) => fetch(t.base + '/hooks/netlify/donna', { method: 'POST', headers: { 'content-type': 'application/json', 'x-webhook-signature': sig }, body });
+    assert.equal((await post(sign('wrong'))).status, 403);
+    assert.equal((await post(sign('jws-secret'))).status, 200);
+    const [p] = (await t.call('GET', '/admin/office/prospects')).body;
+    assert.equal(p.company, 'Lee Dental'); assert.equal(p.email, 'sara@leedental.example');
+    assert.ok((await t.call('GET', '/admin/office/inbox')).body.some(i => i.kind === 'inquiry'));
+    await t.call('POST', '/admin/office/run/writer');
+    const w = t.w.sent.filter(s => s.url.includes('anthropic')).map(s => JSON.parse(s.opt.body)).filter(b => b.system.includes('You write emails')).pop();
+    assert.match(w.messages[0].content, /after-hours calls for a dental clinic/);
+    assert.equal((await t.call('GET', '/admin/office/approvals?status=pending')).body.length, 1);
   } finally { await t.close(); }
 });

@@ -59,7 +59,7 @@ async function render(){drawTabs();try{await VIEWS[tab]()}catch(e){$('#view').in
 const VIEWS={};
 
 VIEWS.today=async()=>{
-  const [o,hq,inbox]=await Promise.all([api('GET','/admin/office'),api('GET','/admin/hq'),api('GET','/admin/office/inbox')]);
+  const [o,hq,inbox,launch]=await Promise.all([api('GET','/admin/office'),api('GET','/admin/hq'),api('GET','/admin/office/inbox'),api('GET','/admin/launch')]);
   counts.approve=o.approvals_waiting;$('#spend').textContent=`AI today ${money(o.spent_today_cents)} / ${o.budget_cents?money(o.budget_cents):'no cap'}`;
   const ready=[['ai','Donna\'s AI key connected','Railway: ANTHROPIC_API_KEY'],['email','Email sending connected','Railway: RESEND_API_KEY + MAIL_FROM'],['address','Mailing address (P.O. box) set','Donna tab > Settings'],['targets','Target niches set','Donna tab > Settings']];
   $('#view').innerHTML=`
@@ -74,7 +74,7 @@ VIEWS.today=async()=>{
     <div class="card kpi"><div class="v">${o.prospects.contacted}</div><div class="l">contacted</div></div>
     <div class="card kpi"><div class="v">${o.prospects.replied}</div><div class="l">replied</div></div>
     <div class="card kpi"><div class="v">${o.prospects.won}</div><div class="l">won</div></div></div>
-  ${ready.some(([k])=>!o.ready[k])?`<h2>To switch Donna fully on</h2><div class="card">${ready.map(([k,l,h])=>`<div class="check"><span class="tag ${o.ready[k]?'ok':'bad'}">${o.ready[k]?'done':'needed'}</span><div class="sp">${l}${o.ready[k]?'':`<div class="mute small">${h}</div>`}</div></div>`).join('')}</div>`:''}
+  ${launch.ready<launch.total?`<h2>Launch checklist: ${launch.ready} of ${launch.total} done</h2><div class="card">${launch.items.map(i=>`<div class="check"><span class="tag ${i.done?'ok':'bad'}">${i.done?'done':'to do'}</span><div class="sp">${esc(i.label)}${i.done?'':`<div class="mute small">${esc(i.how)}</div>`}</div></div>`).join('')}</div>`:''}
   <h2>Needs a look (${inbox.length})</h2>${inbox.length?inbox.map(i=>`<div class="card"><div class="row"><span class="tag gold">${esc(i.kind.replace('_',' '))}</span><b class="sp">${esc(i.title)}</b><button class="b sm" onclick="act(()=>api('PATCH','/admin/office/inbox/${i.id}',{status:'done'}),'Done')">Done</button></div><div class="mute small">${esc(i.detail||'')}</div></div>`).join(''):'<div class="card mute">Nothing right now.</div>'}
   <h2>Clients needing attention</h2>${hq.clients.filter(c=>c.alerts.length&&c.id!=='donna').map(c=>`<div class="card"><b>${esc(c.name)}</b><div class="mute small">${c.alerts.map(esc).join(' · ')}</div></div>`).join('')||'<div class="card mute">All clear.</div>'}`;
 };
