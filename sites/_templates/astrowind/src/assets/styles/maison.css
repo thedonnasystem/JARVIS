@@ -123,10 +123,11 @@ html.maison main { position: relative; isolation: isolate; }
     radial-gradient(60vw 50vw at 90% 10%, color-mix(in oklab, var(--m-wine) 45%, transparent), transparent 70%), #050304; }
 .m-gl .m-poster { opacity: 0; }
 .m-gl.m-gl-still .m-poster { opacity: 1; }
-/* the space backdrop behind the WHOLE page when the live 3D scene isn't running (no WebGL, low power): the same scene, still, fixed while you scroll */
+/* the space backdrop behind the WHOLE page when the live 3D scene isn't running (no WebGL, low power): the rings and glow only, still, fixed while you scroll;
+   the coin itself appears once, in the hero (owner, Dec 9: never behind the text of other sections) */
 html.maison:not(.m-gl) main::before, html.maison.m-gl-still main::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: 0.6;
-  background: url('/maison/stage-d.webp') 72% 50% / cover no-repeat, #050304; }
-@media (max-width: 63.99rem) { html.maison:not(.m-gl) main::before, html.maison.m-gl-still main::before { background: url('/maison/stage-m.webp') 50% 35% / cover no-repeat, #050304; } }
+  background: url('/maison/stage-bg-d.webp') 72% 50% / cover no-repeat, #050304; }
+@media (max-width: 63.99rem) { html.maison:not(.m-gl) main::before, html.maison.m-gl-still main::before { background: url('/maison/stage-bg-m.webp') 50% 35% / cover no-repeat, #050304; } }
 .m-hero-grid { position: relative; z-index: 2; display: flex; align-items: center; }
 .m-hero-copy { max-width: 50rem; padding: 4rem 0 2rem; }
 .m-hero-foot { position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center; padding-bottom: 1.8rem;
