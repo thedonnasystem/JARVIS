@@ -10,6 +10,9 @@ import Chapters from './Chapters.astro';
 import LeakCalc from './LeakCalc.astro';
 import Testimonials from './Testimonials.astro';
 import MobileBar from './MobileBar.astro';
+import MeetDonna from './MeetDonna.astro';
+import BookCall from './BookCall.astro';
+const lean = (S as any).layout === 'lean';   // one page: hook, leak check, meet Donna, book (owner, Dec 8: simpler, still an attention grab)
 const chapters = Boolean((S as any).chapters?.items?.length);
 import ContactForm from '~/components/widgets/ContactForm.astro';
 import { Icon } from 'astro-icon/components';
@@ -34,6 +37,34 @@ const idx = () => two(++n);
 
 <Stage />
 
+{lean && (<>
+<section class="m-hero" aria-labelledby="hero-title" data-scene="hero">
+  <div class="m-hero-stage" data-hero-stage>
+    <div class="m-poster" role="img" aria-label={`${S.brand.name}: a gold instrument catching calls and turning them into booked appointments`}></div>
+  </div>
+  <div class="m-wrap m-hero-grid">
+    <div class="m-hero-copy">
+      <p class="m-eyebrow" data-hero style="--d:0"><span class="m-rule"></span>{S.hero.tagline}</p>
+      <h1 class="m-h1" id="hero-title">
+        <span class="m-line" data-hero style="--d:1">{S.hero.title}</span>
+        <span class="m-line m-metal-text" data-hero style="--d:2"><em>{S.hero.title_accent}</em></span>
+      </h1>
+      <p class="m-lead" data-hero style="--d:3">{S.hero.subtitle}</p>
+      <div class="m-actions" data-hero style="--d:4">
+        <a href="#leaks" class="m-btn m-btn-metal" data-magnetic><span>{(S as any).leaks?.hero_cta || BOOK_LABEL}</span></a>
+        <TalkToDonna cls="m-btn m-btn-ghost" />
+      </div>
+      {S.hero.offer && <a href="#contact" class="m-hero-offer" data-hero style="--d:5"><i class="m-pulse" aria-hidden="true" />{S.hero.offer}{S.hero.deadline && <b class="m-countdown" data-deadline={S.hero.deadline} hidden></b>}</a>}
+    </div>
+  </div>
+</section>
+<LeakCalc idx="01" />
+<MeetDonna idx="02" />
+<BookCall idx="03" />
+<MobileBar />
+</>)}
+
+{!lean && (<>
 <LeakCalc idx={(S as any).leaks ? idx() : ''} first />
 
 <section class="m-hero" aria-labelledby="hero-title" data-scene="hero">
@@ -288,6 +319,7 @@ const idx = () => two(++n);
     </div>
   </div>
 </section>
+</>)}
 
 <script>
   // real deadline only (site.json hero.deadline): shows "N days left" until it passes, then hides itself

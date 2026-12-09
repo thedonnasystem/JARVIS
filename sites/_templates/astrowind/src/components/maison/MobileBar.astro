@@ -6,7 +6,7 @@ const short = (S.links?.booking_label_short as string) || 'Book';
 ---
 <div class="m-mbar" data-mbar hidden>
   <a href={BOOKING} class="m-btn m-btn-metal m-btn-sm"><span>{short}</span></a>
-  <a href="#try" class="m-btn m-btn-ghost m-btn-sm"><span>Talk to Donna</span></a>
+  <a href={(S as any).layout === 'lean' ? '#donna' : '#try'} class="m-btn m-btn-ghost m-btn-sm"><span>Talk to Donna</span></a>
 </div>
 <script>
   const bar = document.querySelector<HTMLElement>('[data-mbar]');

@@ -1,0 +1,43 @@
+---
+// The last screen: book the free call. One big button straight into the booking calendar (Cal.com opens in a new tab; the site QA
+// allows no third-party frames), and the contact form underneath for people who would rather be contacted (it carries the leak estimate).
+import Split from './Split.astro';
+import ContactForm from '~/components/widgets/ContactForm.astro';
+import { SITE_DATA as S, BOOKING } from '~/data/site';
+const B = (S as any).book || {};
+const { idx = '' } = Astro.props;
+import { BOOK_LABEL } from '~/data/site';
+const cal = /^https:\/\//.test(BOOKING) ? BOOKING : '';
+---
+
+<section class="m-sec m-contact" id="contact" aria-labelledby="contact-title" data-scene="contact">
+  <div class="m-wrap">
+    <header class="m-sec-head bk-head">
+      <p class="m-eyebrow" data-reveal><span class="m-idx">{idx}</span>{B.tagline || S.contact.tagline}</p>
+      <Split as="h2" id="contact-title" class="m-h2" text={B.title || S.contact.title} />
+      {(B.subtitle || S.contact.subtitle) && <p class="m-body m-sec-sub" data-reveal>{B.subtitle || S.contact.subtitle}</p>}
+    </header>
+    {cal && (
+      <div class="m-card bk-cal" data-reveal>
+        <div>
+          <p class="bk-k">{B.slot_label || 'Pick a time that suits you'}</p>
+          <p class="m-body">{B.slot_text || 'Takes 30 seconds. You get a calendar invite right away.'}</p>
+        </div>
+        <a href={cal} class="m-btn m-btn-metal" target="_blank" rel="noopener" data-magnetic><span>{B.button || BOOK_LABEL}</span></a>
+      </div>
+    )}
+    <div class="bk-form" data-reveal>
+      {cal && <p class="m-body bk-or">{B.form_label || 'Rather we reach out? Leave your details.'}</p>}
+      <ContactForm class="m-form" field="m-field" />
+    </div>
+  </div>
+</section>
+
+<style>
+  .bk-head { max-width: 44rem; }
+  .bk-head :global(.m-sec-sub) { margin-left: 0; padding-left: 0; }
+  .bk-cal { margin-top: 2rem; max-width: 44rem; display: flex; flex-wrap: wrap; gap: 1.2rem 2rem; align-items: center; justify-content: space-between; }
+  .bk-k { color: var(--m-ivory); font-family: var(--m-serif); font-size: 1.35rem; margin: 0 0 0.3rem; }
+  .bk-form { max-width: 44rem; margin-top: 2.5rem; }
+  .bk-or { margin-bottom: 1rem; }
+</style>

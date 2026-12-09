@@ -1,0 +1,48 @@
+---
+// "Meet Donna": her face, her video (when site.json meet.video is set), one line of what she does, what she builds, a live talk button,
+// and the three trust lines that answer owners' real objections (control, commitment, cost). Config: site.json "meet".
+import Split from './Split.astro';
+import TalkToDonna from './TalkToDonna.astro';
+import { SITE_DATA as S } from '~/data/site';
+const M = (S as any).meet || {};
+const { idx = '' } = Astro.props;
+---
+
+{M.title && (
+  <section class="m-sec md" id="donna" aria-labelledby="donna-title" data-scene="call">
+    <div class="m-wrap md-grid">
+      <div class="md-media" data-reveal>
+        {M.video
+          ? <video class="md-photo" src={M.video} poster={M.photo} autoplay muted loop playsinline preload="metadata" aria-label={M.photo_alt || 'Donna'}></video>
+          : M.photo && <img class="md-photo" src={M.photo} alt={M.photo_alt || 'Donna'} width="720" height="720" loading="lazy" decoding="async" />}
+        <span class="md-live" aria-hidden="true"><i></i>Live now</span>
+      </div>
+      <div class="md-copy">
+        <p class="m-eyebrow" data-reveal><span class="m-idx">{idx}</span>{M.tagline}</p>
+        <Split as="h2" id="donna-title" class="m-h2" text={M.title} />
+        {M.text && <p class="m-lead md-text" data-reveal>{M.text}</p>}
+        {(M.builds || []).length > 0 && <ul class="md-builds" data-reveal>{M.builds.map((b: string) => <li><i class="m-diamond" aria-hidden="true" />{b}</li>)}</ul>}
+        <div class="m-actions" data-reveal><TalkToDonna cls="m-btn m-btn-metal" label={M.talk_label || 'Talk to Donna now'} /></div>
+        {(M.trust || []).length > 0 && <ul class="md-trust" data-reveal>{M.trust.map((t: string) => <li>{t}</li>)}</ul>}
+      </div>
+    </div>
+  </section>
+)}
+
+<style>
+  .md-grid { display: grid; gap: clamp(2rem, 5vw, 4.5rem); align-items: center; }
+  @media (min-width: 56rem) { .md-grid { grid-template-columns: 0.9fr 1.1fr; } }
+  .md-media { position: relative; max-width: 30rem; width: 100%; margin-inline: auto; }
+  .md-photo { display: block; width: 100%; max-width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 28px;
+    border: 1px solid var(--m-line); box-shadow: 0 40px 90px -40px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(201, 162, 74, 0.12); }
+  .md-live { position: absolute; left: 1rem; bottom: 1rem; display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.85rem;
+    border-radius: 999px; background: rgba(10, 8, 9, 0.72); backdrop-filter: blur(6px); color: var(--m-ivory); font-size: 0.8rem; letter-spacing: 0.06em; }
+  .md-live i { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: #3ecf8e; box-shadow: 0 0 0 0 rgba(62, 207, 142, 0.6); animation: md-pulse 2s infinite; }
+  @keyframes md-pulse { 0% { box-shadow: 0 0 0 0 rgba(62, 207, 142, 0.55); } 70% { box-shadow: 0 0 0 10px rgba(62, 207, 142, 0); } 100% { box-shadow: 0 0 0 0 rgba(62, 207, 142, 0); } }
+  @media (prefers-reduced-motion: reduce) { .md-live i { animation: none; } }
+  .md-text { margin-top: 1rem; max-width: 34ch; }
+  .md-builds { display: flex; flex-wrap: wrap; gap: 0.6rem 1.2rem; margin: 1.6rem 0 0; padding: 0; list-style: none; color: var(--m-ivory); }
+  .md-builds li { display: inline-flex; align-items: center; gap: 0.55rem; font-size: 0.98rem; }
+  .md-trust { display: grid; gap: 0.5rem; margin: 1.8rem 0 0; padding: 1.2rem 0 0; list-style: none; border-top: 1px solid var(--m-line-soft); color: var(--m-muted); font-size: 0.95rem; }
+  .md-trust li::before { content: '✓'; color: var(--m-gold); margin-right: 0.6rem; }
+</style>

@@ -19,8 +19,8 @@
     "description": "Donna.AI finds where your business is losing revenue (missed calls, slow follow-up, forgotten quotes, no-shows, busywork) and builds the AI that plugs the leaks and grows what's left. Free 20-min Revenue Leak Audit. Plans from $197 a month."
   },
   "links": {
-    "booking": "#contact",
-    "booking_is_placeholder": true,
+    "booking": "https://cal.com/donna-system-md3ehh/free-ai-consultation",
+    "booking_is_placeholder": false,
     "demo_phone": "+1 (825) 462-1250",
     "booking_label": "Get your free Revenue Leak Audit",
     "booking_label_short": "Free Leak Audit"
@@ -33,8 +33,8 @@
     "tagline": "Revenue growth & loss-prevention infrastructure",
     "title": "Stop losing revenue",
     "title_accent": "you've already earned.",
-    "subtitle": "We turn your missed calls and missed leads into booked appointments. Then we plug every other leak, from forgotten quotes to no-shows to busywork, and build the AI that grows what's left. Done for you, month-to-month.",
-    "offer": "Free 20-min Revenue Leak Audit · Plans from $197 / month · Free setup until December 31",
+    "subtitle": "AI that answers, follows up, books and handles the busywork. Built around your business. Done for you.",
+    "offer": "Free 20-min Revenue Leak Audit · Free setup until December 31",
     "foot": "Free 20-min Revenue Leak Audit",
     "deadline": "2026-12-31T23:59:59-05:00"
   },
@@ -369,7 +369,7 @@
   },
   "legal": {
     "entity": "[OWNER: legal entity name]",
-    "contact": "thedonnasystem@gmail.com · [OWNER: business mailing address before launch]",
+    "contact": "thedonnasystem@gmail.com",
     "privacy": [
       {
         "h": "What we collect.",
@@ -671,7 +671,7 @@
   "leaks": {
     "tagline": "Your leak check",
     "title": "How much is your business leaking?",
-    "subtitle": "Move the sliders to match your business. Every number comes from you. Your free audit swaps these guesses for real ones.",
+    "subtitle": "Move the sliders. Every number is yours.",
     "value_label": "Average value of a new customer or job",
     "value_default": 250,
     "close_label": "Out of every 10 people you miss, how many would have paid you?",
@@ -680,7 +680,7 @@
     "hourly_default": 30,
     "result_label": "What you could be losing",
     "cta": "Get your free Revenue Leak Audit",
-    "note": "A rough guess from your own numbers, not a promise. Missed calls, unanswered leads and forgotten quotes only count the customers who would have paid. No-shows count the full job. Busywork counts your team's time.",
+    "note": "A rough guess from your own numbers, not a promise.",
     "rows": [
       {
         "key": "calls",
@@ -692,7 +692,7 @@
         "step": 1,
         "value": 5,
         "kind": "weekly_close",
-        "href": "#services"
+        "href": "#donna"
       },
       {
         "key": "leads",
@@ -704,19 +704,7 @@
         "step": 1,
         "value": 4,
         "kind": "monthly_close",
-        "href": "#solution-leads"
-      },
-      {
-        "key": "quotes",
-        "label": "Quotes a month nobody follows up",
-        "short": "Forgotten quotes",
-        "unit": "/mo",
-        "min": 0,
-        "max": 40,
-        "step": 1,
-        "value": 3,
-        "kind": "monthly_close",
-        "href": "#solution-quotes"
+        "href": "#donna"
       },
       {
         "key": "noshows",
@@ -728,7 +716,7 @@
         "step": 1,
         "value": 2,
         "kind": "monthly_value",
-        "href": "#solution-quotes"
+        "href": "#donna"
       },
       {
         "key": "admin",
@@ -740,8 +728,35 @@
         "step": 1,
         "value": 6,
         "kind": "weekly_hours",
-        "href": "#solution-automation"
+        "href": "#donna"
       }
+    ],
+    "hero_cta": "See what you're losing"
+  },
+  "layout": "lean",
+  "meet": {
+    "tagline": "Meet Donna",
+    "title": "I'm Donna.",
+    "text": "The AI behind Donna.AI. I find where your business is losing money, then I build the AI that fixes it and run it for you.",
+    "builds": [
+      "AI front desk",
+      "Lead follow-up",
+      "Automations",
+      "Custom AI agents"
+    ],
+    "photo": "/brand/donna-meet.webp",
+    "photo_alt": "Donna, the AI face of Donna.AI",
+    "talk_label": "Talk to Donna now",
+    "trust": [
+      "You approve everything before it goes live.",
+      "Month-to-month. No long contracts.",
+      "Plans from $197 a month."
     ]
+  },
+  "book": {
+    "tagline": "Free · 20 minutes",
+    "title": "Book your free Revenue Leak Audit.",
+    "subtitle": "We look at your numbers together and show you exactly where money is slipping out. No pressure.",
+    "form_label": "Rather we reach out? Leave your details."
   }
 }
