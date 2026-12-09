@@ -558,7 +558,7 @@ module.exports = (r, ctx) => {
 
   // ---- publishing (called by the office when a content_post is approved) -------------------------------------------
   const G = 'https://graph.facebook.com/v21.0';
-  async function j(res) { const t = await res.text(); let b; try { b = JSON.parse(t); } catch { b = { raw: t.slice(0, 200) }; } if (!res.ok) throw new Error((b.error && (b.error.message || b.error)) || ('HTTP ' + res.status)); return b; }
+  async function j(res) { const t = await res.text(); let b; try { b = JSON.parse(t); } catch { b = { raw: t.slice(0, 200) }; } if (!res.ok) { const d = Array.isArray(b.detail) ? b.detail.map(x => (x && (x.msg || x.message)) || '').filter(Boolean).join('; ') : (typeof b.detail === 'string' ? b.detail : ''); throw new Error(L.str(((b.error && (b.error.message || b.error)) || d || b.message || '') ? `HTTP ${res.status}: ${(b.error && (b.error.message || b.error)) || d || b.message}` : ('HTTP ' + res.status), 300)); } return b; }
   const PUB = {
     async facebook(c, url, caption) { const b = await j(await fetchImpl(`${G}/${c.page_id}/videos`, { method: 'POST', body: new URLSearchParams({ file_url: url, description: caption, access_token: c.page_token }) })); return b.id; },
     async instagram(c, url, caption) {
