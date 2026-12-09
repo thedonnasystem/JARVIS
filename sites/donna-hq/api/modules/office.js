@@ -220,29 +220,42 @@ module.exports = (r, ctx) => {
     if (!once && !tg.niches.length) return { skipped: 'no target niches set (Donna > Settings > Targets)' };
     const existing = await store.find(OFFICE, 'contacts', { tags: { has: 'prospect' } }, { limit: 5000 });
     const waiting = existing.filter(c => c.stage === 'New' && !c.qualified_at).length;
-    if (!once && waiting >= tg.per_day) return { skipped: `${waiting} prospects still waiting to be checked` };
-    const niche = once ? once.niche : tg.niches[(existing.length + new Date(ctx.now()).getUTCDate()) % tg.niches.length];
-    const city = once ? once.city : tg.cities[(new Date(ctx.now()).getUTCDate()) % tg.cities.length] || 'Ottawa';
-    const known = existing.map(c => c.company || c.name).filter(Boolean).slice(-150).join('; ');
-    const want = once ? Math.max(1, Math.min(25, once.count || 10)) : Math.max(1, tg.per_day - waiting);
+    // Owner (Dec 9): per_day is a real daily target. Scout runs every few hours and keeps searching (several niche/city
+    // combinations per run) until today's count is met; it pauses only while the qualifier has a backlog to check.
+    const today = ctx.now().slice(0, 10);
+    const addedToday = existing.filter(c => c.source === 'research' && String(c.found_at || c.created_at || '').slice(0, 10) === today).length;
+    if (!once && waiting >= Math.max(10, tg.per_day)) return { skipped: `${waiting} prospects still waiting to be checked` };
+    const want = once ? Math.max(1, Math.min(25, once.count || 10)) : Math.max(0, tg.per_day - addedToday);
+    if (!want) return { skipped: `today's ${tg.per_day} prospects already found` };
     if (once) { const s0 = await state(); await setState({ flags: { ...(s0.flags || {}), scout_once: null } }); }
-    const res = await think('scout',
-      `You are Donna's prospect scout for ${st.sender.company}, which sells: ${st.offer.summary}\nFind real, currently operating local businesses. Use web search. Only include businesses with their own website. Never invent anything.\nWhat Donna has learned:\n${brainText(await recall('prospect ' + niche, 15))}`,
-      `Find ${want} ${niche} businesses in or near ${city}, Canada that are likely to miss phone calls (owner-operated, small team, phone-driven bookings). Skip these (already known): ${known || 'none'}.\nReturn ONLY JSON: [{"company":"","website":"https://...","phone":"","city":"","why":"one line"}]`, 2500, { web: { search: 5 } });
-    if (!res.ok) return { skipped: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error };
-    const list = Array.isArray(json(res.text)) ? json(res.text) : [];
-    let added = 0;
-    for (const p of list.slice(0, want)) {
-      const site = L.str(p.website, 300); if (!site || !/^https?:\/\//i.test(site)) continue;
-      const host = new URL(site).hostname.replace(/^www\./, '');
-      if (existing.some(c => c.website_host === host)) continue;
-      const phone = L.phone(p.phone);
-      const [byPhone] = phone ? await store.find(OFFICE, 'contacts', { phone }) : [];
-      if (byPhone) continue;
-      await store.insert(OFFICE, 'contacts', { name: null, company: L.str(p.company, 120), website: site, website_host: host, phone: phone || null, city: L.str(p.city, 60) || city, niche, why: L.str(p.why, 300), source: 'research', stage: 'New', tags: ['prospect', niche], customer: false, consent: { sms: 'none', email: 'none', source: 'research', at: ctx.now() }, memory: [], last_activity: ctx.now() });
-      added++; existing.push({ website_host: host });
+    const day = new Date(ctx.now()).getUTCDate(), hour = new Date(ctx.now()).getUTCHours();
+    let added = 0; const tried = [];
+    for (let round = 0; round < 3 && added < want; round++) {
+      const k = existing.length + day * 7 + hour + round * 3;
+      const niche = once ? once.niche : tg.niches[k % tg.niches.length];
+      const city = once ? once.city : (tg.cities[(day + hour + round) % (tg.cities.length || 1)] || 'Ottawa');
+      tried.push(niche + ' / ' + city);
+      const known = existing.map(c => c.company || c.name).filter(Boolean).slice(-150).join('; ');
+      const ask = Math.min(12, want - added + 2);
+      const res = await think('scout',
+        `You are Donna's prospect scout for ${st.sender.company}, which sells: ${st.offer.summary}\nFind real, currently operating local businesses. Use web search (Google Maps listings, local directories, the businesses' own sites). Only include businesses with their own website. Never invent anything.\nWhat Donna has learned:\n${brainText(await recall('prospect ' + niche, 15))}`,
+        `Find ${ask} ${niche} businesses in or near ${city}, Canada that are likely to lose revenue to missed calls, slow follow-up or no-shows (owner-operated, small team, phone-driven bookings). Skip these (already known): ${known || 'none'}.\nReturn ONLY JSON: [{"company":"","website":"https://...","phone":"","city":"","why":"one line"}]`, 3000, { web: { search: 8 } });
+      if (!res.ok) { if (added) break; return { skipped: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error }; }
+      const list = Array.isArray(json(res.text)) ? json(res.text) : [];
+      for (const p of list.slice(0, ask)) {
+        if (added >= want) break;
+        const site = L.str(p.website, 300); if (!site || !/^https?:\/\//i.test(site)) continue;
+        let host; try { host = new URL(site).hostname.replace(/^www\./, ''); } catch { continue; }
+        if (existing.some(c => c.website_host === host)) continue;
+        const phone = L.phone(p.phone);
+        const [byPhone] = phone ? await store.find(OFFICE, 'contacts', { phone }) : [];
+        if (byPhone) continue;
+        await store.insert(OFFICE, 'contacts', { name: null, company: L.str(p.company, 120), website: site, website_host: host, phone: phone || null, city: L.str(p.city, 60) || city, niche, why: L.str(p.why, 300), source: 'research', stage: 'New', tags: ['prospect', niche], customer: false, consent: { sms: 'none', email: 'none', source: 'research', at: ctx.now() }, memory: [], last_activity: ctx.now(), found_at: ctx.now() });
+        added++; existing.push({ website_host: host, company: p.company });
+      }
+      if (once) break;
     }
-    return { added, niche, city };
+    return { added, want, tried };
   };
 
   RUN.qualifier = async () => {
@@ -424,7 +437,7 @@ module.exports = (r, ctx) => {
   RUN.creator = async () => (ctx.mod.studio ? ctx.mod.studio.createPosts() : { skipped: 'studio not loaded' });
   RUN.analyst = async () => (ctx.mod.studio ? ctx.mod.studio.analyze() : { skipped: 'studio not loaded' });
   RUN.renderer = async () => (ctx.mod.studio ? ctx.mod.studio.renderQueue() : { skipped: 'studio not loaded' });
-  const CADENCE_MIN = { strategist: 7 * 24 * 60, health: 60, backup: 24 * 60, reflect: 7 * 24 * 60, analyst: 12 * 60, creator: 24 * 60, renderer: 10, scout: 24 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
+  const CADENCE_MIN = { strategist: 7 * 24 * 60, health: 60, backup: 24 * 60, reflect: 7 * 24 * 60, analyst: 12 * 60, creator: 24 * 60, renderer: 10, scout: 4 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
   async function runAgent(name, force = false) {
     if (!RUN[name]) throw L.notFound('no such agent');
     const st = await settings(); if (!force && !st.agents[name]) return { skipped: 'agent switched off' };

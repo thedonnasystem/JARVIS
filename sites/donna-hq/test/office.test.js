@@ -57,7 +57,7 @@ test('prospect pipeline: scout, qualify, draft, approve with edit, legal footer,
     await t.call('PATCH', '/admin/office/settings', { targets: { niches: ['plumbers'], cities: ['Ottawa'], per_day: 2 } });
     const scout = (await t.call('POST', '/admin/office/run/scout')).body;
     assert.equal(scout.added, 2);
-    assert.equal((await t.call('POST', '/admin/office/run/scout')).body.skipped.includes('waiting'), true, 'does not over-scout');
+    { const again = (await t.call('POST', '/admin/office/run/scout')).body; assert.match(String(again.skipped), /waiting|already found/, JSON.stringify(again)); }
     await t.call('POST', '/admin/office/run/qualifier');
     const ps = (await t.call('GET', '/admin/office/prospects')).body;
     const glebe = ps.find(p => p.company === 'Glebe Plumbing'), kanata = ps.find(p => p.company === 'Kanata Heat');
