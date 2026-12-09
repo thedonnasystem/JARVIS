@@ -33,6 +33,10 @@ function world(mode = 's2v') {
       if (url.includes('/history/')) { const id = url.split('/history/')[1]; return reply({ [id]: { status: { status_str: 'success' }, outputs: { 15: { videos: [{ filename: id + '.mp4', subfolder: 'video', type: 'output' }] } } } }); }
       if (url.includes('/view?')) return reply(null, 200, CHUNK);
     }
+    if (url.startsWith('https://queue.fal.run/') && opt.method === 'POST') { const id = 'r' + calls.length; const b = JSON.parse(opt.body); assert.match(b.image_url, /\/api\/public\/media\//); return reply({ request_id: id, status_url: `https://queue.fal.run/x/requests/${id}/status`, response_url: `https://queue.fal.run/x/requests/${id}` }); }
+    if (url.startsWith('https://queue.fal.run/') && url.endsWith('/status')) return reply({ status: 'COMPLETED' });
+    if (url.startsWith('https://queue.fal.run/')) return reply({ video: { url: 'https://fal.media/v.mp4' } });
+    if (url === 'https://fal.media/v.mp4') return reply(null, 200, CHUNK);
     if (url === 'https://api.heygen.com/v3/videos') { const b = JSON.parse(opt.body); assert.equal(b.type, 'image'); assert.equal(b.aspect_ratio, '9:16'); assert.match(b.audio_url, /\/api\/public\/media\//); assert.ok(b.image.data.length > 100); return reply({ data: { video_id: 'hg' + calls.length } }); }
     if (url.startsWith('https://api.heygen.com/v3/videos/')) return reply({ data: { status: 'completed', video_url: 'https://cdn.heygen.test/v.mp4' } });
     if (url === 'https://cdn.heygen.test/v.mp4') return reply(null, 200, CHUNK);
@@ -158,6 +162,7 @@ test('free 16 GB worker: voiceover-style video (5B clips of Donna + her full voi
 test('premium (HeyGen): realistic lip-synced video from her photo + ElevenLabs voice, daily cap respected', async () => {
   const t = await boot({ HEYGEN_API_KEY: 'hg', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
   try {
+    await t.call('PATCH', '/admin/studio/settings', { content: { renderer: 'premium' } });
     await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
     const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
     await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[0].id });
@@ -174,5 +179,37 @@ test('premium (HeyGen): realistic lip-synced video from her photo + ElevenLabs v
     const st = (await t.call('GET', '/admin/studio')).body;
     assert.equal(st.premium.connected, true); assert.ok(st.premium.spent_today_cents >= 10);
     assert.ok(!t.w.calls.some(c => c.url.startsWith('https://worker.test')), 'no GPU worker used');
+  } finally { await t.close(); }
+});
+
+test('fal engines: side-by-side test, then OmniHuman with her own voice and Veo with dialogue in the prompt', async () => {
+  const t = await boot({ FAL_KEY: 'fk', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
+  try {
+    await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
+    const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
+    await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[0].id });
+    await t.call('PATCH', '/admin/studio/settings', { content: { premium_daily_cents: 0 } });
+    const b = (await t.call('POST', '/admin/studio/bakeoff', {})).body;
+    assert.deepEqual(b.queued.map(x => x.engine).sort(), ['omnihuman', 'veo', 'veo_fast']);
+    await t.call('POST', '/admin/office/run/renderer');
+    await t.call('POST', '/admin/office/run/renderer');
+    const posts = (await t.call('GET', '/admin/studio/posts')).body.filter(p => p.bakeoff);
+    assert.ok(posts.every(p => p.status === 'test_ready' && p.media_id), JSON.stringify(posts.map(p => [p.engine, p.status, p.error])));
+    assert.equal((await t.call('GET', '/admin/office/approvals?status=pending')).body.length, 0, 'tests never go to posting');
+    const subs = t.w.calls.filter(c => c.url.startsWith('https://queue.fal.run/') && c.opt.method === 'POST');
+    const omni = subs.find(c => c.url.includes('omnihuman')); const veo = subs.find(c => c.url.endsWith('veo3.1/image-to-video'));
+    assert.match(JSON.parse(omni.opt.body).audio_url, /\/api\/public\/media\//);
+    assert.match(JSON.parse(veo.opt.body).prompt, /says, in a confident warm voice: "/);
+    assert.equal(JSON.parse(veo.opt.body).aspect_ratio, '9:16');
+    assert.equal(subs.every(c => c.opt.headers.authorization === 'Key fk'), true);
+    // pick the engine and make a real post
+    await t.call('PATCH', '/admin/studio/settings', { content: { engine: 'veo_fast' } });
+    const w1 = (await t.call('POST', '/admin/studio/posts', { idea: 'x' })).body;
+    assert.equal(w1.written, 1, JSON.stringify(w1));
+    await t.call('POST', '/admin/office/run/renderer'); await t.call('POST', '/admin/office/run/renderer');
+    const real = (await t.call('GET', '/admin/studio/posts')).body.find(p => !p.bakeoff);
+    assert.equal(real.engine, 'veo_fast', JSON.stringify([real.status, real.error, real.mode]));
+    const [a] = (await t.call('GET', '/admin/office/approvals?status=pending')).body;
+    assert.equal(a && a.kind, 'content_post', JSON.stringify([real.status, real.error]));
   } finally { await t.close(); }
 });

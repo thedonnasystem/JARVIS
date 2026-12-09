@@ -46,7 +46,8 @@ module.exports = (r, ctx) => {
   async function state() { const [s] = await store.find(OFFICE, 'office_state', {}); return s || (await store.insert(OFFICE, 'office_state', { last_run: {}, flags: {} })); }
   async function setState(patch) { const s = await state(); return store.update(OFFICE, 'office_state', s.id, patch); }
   const today = () => ctx.now().slice(0, 10);
-  async function spentToday() { return (await store.find(OFFICE, 'office_runs', { day: today() }, { limit: 5000 })).reduce((s, x) => s + (x.cost_cents || 0), 0); }
+  // AI thinking spend only; realistic-video spend has its own daily cap in the studio settings
+  async function spentToday() { return (await store.find(OFFICE, 'office_runs', { day: today() }, { limit: 5000 })).filter(x => x.agent !== 'premium_video').reduce((s, x) => s + (x.cost_cents || 0), 0); }
 
   // ---- brain --------------------------------------------------------------------------------------------
   async function remember(kind, text, extra = {}) {
@@ -390,7 +391,7 @@ module.exports = (r, ctx) => {
     const [brief] = await store.find(OFFICE, 'briefs', {}, { limit: 1 });
     return {
       sending_mode: st.sending.mode, auto_kinds: st.sending.auto_kinds, budget_cents: st.budget.daily_cents,
-      spent_today_cents: await spentToday(), spent_yesterday_cents: (await store.find(OFFICE, 'office_runs', { day: yday }, { limit: 5000 })).reduce((s, x) => s + (x.cost_cents || 0), 0),
+      spent_today_cents: await spentToday(), spent_yesterday_cents: (await store.find(OFFICE, 'office_runs', { day: yday }, { limit: 5000 })).filter(x => x.agent !== 'premium_video').reduce((s, x) => s + (x.cost_cents || 0), 0),
       approvals_waiting: (await store.find(OFFICE, 'approvals', { status: { in: ['pending', 'approved_waiting'] } }, { limit: 5000 })).length,
       inbox_open: (await store.find(OFFICE, 'office_inbox', { status: 'open' }, { limit: 5000 })).length,
       prospects: { total: prospects.length, new: prospects.filter(c => c.stage === 'New').length, contacted: prospects.filter(c => c.stage === 'Contacted').length, replied: prospects.filter(c => c.replied).length, won: prospects.filter(c => c.stage === 'Won').length, need_call: prospects.filter(c => c.needs && c.stage === 'New').length },
