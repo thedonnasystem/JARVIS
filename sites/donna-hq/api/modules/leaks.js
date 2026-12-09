@@ -84,7 +84,7 @@ footer{color:var(--mute);font-size:12px;margin-top:28px;border-top:1px solid var
 ${quotes ? `<div class="card"><h2>What your customers wrote</h2>${quotes}</div>` : ''}
 <div class="card"><h2>What your website shows</h2><ul class="chk">
 ${check(lk.online_booking, 'Customers can book online', 'No online booking found: every booking needs a call or a message')}
-${check(lk.after_hours, 'There is a way to reach you after hours', 'No after-hours option found: evening and weekend callers go elsewhere')}
+${check(lk.after_hours, 'There is a way to reach you after hours', 'No after-hours option found: evening and weekend callers may go elsewhere')}
 ${check(lk.live_chat || !!lk.reply_promise, lk.reply_promise ? 'You promise a reply: ' + lk.reply_promise : 'Visitors can chat with you on the site', 'No promised reply time and no live chat')}
 </ul>${lk.site_notes ? `<p class="note">${esc(lk.site_notes)}</p>` : ''}</div>
 <div class="card calc"><h2>What it could cost</h2>
