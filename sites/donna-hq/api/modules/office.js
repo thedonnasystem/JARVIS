@@ -16,8 +16,8 @@
 module.exports = (r, ctx) => {
   const { store, L, S } = ctx;
   const OFFICE = 'donna';
-  const AGENTS = ['scout', 'qualifier', 'writer', 'onboarding', 'manager', 'billing', 'briefing', 'creator', 'renderer', 'analyst'];
-  const KINDS = { outreach_email: 'First email to a prospect', followup_email: 'Follow-up to a prospect', offer_email: 'Offer to a prospect', client_welcome: 'Welcome + app access for a new client', client_report: 'Weekly report to a client', payment_reminder: 'Payment reminder to a client', content_post: 'Social post (Donna video + caption)' };
+  const AGENTS = ['scout', 'qualifier', 'writer', 'onboarding', 'manager', 'billing', 'briefing', 'creator', 'renderer', 'analyst', 'health', 'backup', 'reflect'];
+  const KINDS = { outreach_email: 'First email to a prospect', followup_email: 'Follow-up to a prospect', offer_email: 'Offer to a prospect', client_welcome: 'Welcome + app access for a new client', client_report: 'Weekly report to a client', payment_reminder: 'Payment reminder to a client', reply_email: 'Reply to a prospect who wrote back', content_post: 'Social post (Donna video + caption)' };
   const AUTO_STREAK = 20, AUTO_RATE = 0.9;
   let seqN = 0; const seq = () => String(Date.now() * 1000 + (seqN++ % 1000)).padStart(17, '0');
 
@@ -28,6 +28,10 @@ module.exports = (r, ctx) => {
     agents: Object.fromEntries(AGENTS.map(a => [a, true])),
     sender: { name: 'Donna', company: 'Donna.AI', address: '' },
     offer: { summary: 'AI receptionist that answers every call 24/7, books appointments and follows up with every lead. First month free, no setup fee, 6-month minimum.' },
+    // Adjustable without code: extra standing instructions per job (scout, qualifier, writer, creator, analyst, chat, replies, reflect), the AI model, the booking link.
+    prompts: {},
+    ai: { model: '' },
+    booking: { link: '', label: 'free 20-minute AI consultation' },
   };
 
   // ---- settings / state -------------------------------------------------------------------------------
@@ -60,10 +64,7 @@ module.exports = (r, ctx) => {
   ctx.officeRemember = remember;
   // What the agents read: pinned rules first, then the most recent lessons and facts that share words with the job.
   async function recall(topicText = '', limit = 25) {
-    const all = await store.find(OFFICE, 'brain', { archived: false }, { limit: 2000 });
-    const words = new Set(String(topicText).toLowerCase().match(/[a-z]{4,}/g) || []);
-    const score = b => (b.pinned ? 1000 : 0) + (b.kind === 'rule' ? 50 : b.kind === 'lesson' ? 30 : 10) + [...words].filter(w => b.text.toLowerCase().includes(w)).length * 20;
-    return all.sort((a, b) => score(b) - score(a) || (a.created_at < b.created_at ? 1 : -1)).slice(0, limit);
+    return require('../recall').rank(await store.find(OFFICE, 'brain', { archived: false }, { limit: 5000 }), topicText, limit);
   }
   const brainText = rows => rows.map(b => `- [${b.kind}] ${b.text}`).join('\n') || '- (nothing yet)';
 
@@ -71,7 +72,13 @@ module.exports = (r, ctx) => {
   async function think(agent, system, user, maxTokens, opts = {}) {
     const st = await settings();
     const spent = await spentToday();
-    if (st.budget.daily_cents && spent >= st.budget.daily_cents) return { ok: false, over_budget: true };
+    if (st.budget.daily_cents && spent >= st.budget.daily_cents) {
+      if (ctx.notify) await ctx.notify('alert', 'Daily AI budget reached', `Donna used $${(spent / 100).toFixed(2)} of $${(st.budget.daily_cents / 100).toFixed(2)} today and paused her thinking until tomorrow. Raise it in Donna > Settings if you want more today.`, { key: 'budget:' + today() });
+      return { ok: false, over_budget: true };
+    }
+    const extra = L.str((st.prompts || {})[agent], 2000);
+    if (extra) system += `\nOwner's standing instructions for this job (follow them):\n${extra}`;
+    if (st.ai && st.ai.model && !opts.model) opts = { ...opts, model: st.ai.model };
     const res = await ctx.integrations.ai(OFFICE, system, user, maxTokens, opts);
     if (res.ok) await store.insert(OFFICE, 'office_runs', { agent, day: today(), cost_cents: res.cost_cents || 0, searches: res.searches || 0, tokens: ((res.usage || {}).input_tokens || 0) + ((res.usage || {}).output_tokens || 0), status: 'ok' });
     return res;
@@ -102,6 +109,12 @@ module.exports = (r, ctx) => {
   ctx.officeThink = (...a) => think(...a);
   ctx.officeRecall = async (topic, n) => brainText(await recall(topic, n));
   ctx.officeSettings = () => settings();
+  ctx.officeSaveSettings = p => saveSettings(p);
+  ctx.officeState = () => state();
+  ctx.officeSetState = p => setState(p);
+  ctx.officeKinds = KINDS;
+  ctx.officeAgents = AGENTS;
+  ctx.officeJson = t => json(t);
 
   function unsubLink(contactId) {
     const key = L.appKey(ctx.env) || Buffer.from(String(ctx.env.DONNA_ADMIN_TOKEN || 'donna'));
@@ -119,7 +132,7 @@ module.exports = (r, ctx) => {
       return { ok: true };
     }
     const st = await settings();
-    const marketing = ['outreach_email', 'followup_email', 'offer_email'].includes(a.kind);
+    const marketing = ['outreach_email', 'followup_email', 'offer_email', 'reply_email'].includes(a.kind);
     if (marketing && !st.sender.address) return fail(a, 'Mailing address missing: set the P.O. box in Donna > Settings (required by law on these emails).');
     let contact = null;
     if (a.contact_id) {
@@ -193,14 +206,16 @@ module.exports = (r, ctx) => {
   const RUN = {};
   RUN.scout = async () => {
     const st = await settings(); const tg = st.targets;
-    if (!tg.niches.length) return { skipped: 'no target niches set (Donna > Settings > Targets)' };
+    const once = ((await state()).flags || {}).scout_once;   // a one-off order from chat ("find 10 dentists in Kanata")
+    if (!once && !tg.niches.length) return { skipped: 'no target niches set (Donna > Settings > Targets)' };
     const existing = await store.find(OFFICE, 'contacts', { tags: { has: 'prospect' } }, { limit: 5000 });
     const waiting = existing.filter(c => c.stage === 'New' && !c.qualified_at).length;
-    if (waiting >= tg.per_day) return { skipped: `${waiting} prospects still waiting to be checked` };
-    const niche = tg.niches[(existing.length + new Date(ctx.now()).getUTCDate()) % tg.niches.length];
-    const city = tg.cities[(new Date(ctx.now()).getUTCDate()) % tg.cities.length] || 'Ottawa';
+    if (!once && waiting >= tg.per_day) return { skipped: `${waiting} prospects still waiting to be checked` };
+    const niche = once ? once.niche : tg.niches[(existing.length + new Date(ctx.now()).getUTCDate()) % tg.niches.length];
+    const city = once ? once.city : tg.cities[(new Date(ctx.now()).getUTCDate()) % tg.cities.length] || 'Ottawa';
     const known = existing.map(c => c.company || c.name).filter(Boolean).slice(-150).join('; ');
-    const want = Math.max(1, tg.per_day - waiting);
+    const want = once ? Math.max(1, Math.min(25, once.count || 10)) : Math.max(1, tg.per_day - waiting);
+    if (once) { const s0 = await state(); await setState({ flags: { ...(s0.flags || {}), scout_once: null } }); }
     const res = await think('scout',
       `You are Donna's prospect scout for ${st.sender.company}, which sells: ${st.offer.summary}\nFind real, currently operating local businesses. Use web search. Only include businesses with their own website. Never invent anything.\nWhat Donna has learned:\n${brainText(await recall('prospect ' + niche, 15))}`,
       `Find ${want} ${niche} businesses in or near ${city}, Canada that are likely to miss phone calls (owner-operated, small team, phone-driven bookings). Skip these (already known): ${known || 'none'}.\nReturn ONLY JSON: [{"company":"","website":"https://...","phone":"","city":"","why":"one line"}]`, 2500, { web: { search: 5 } });
@@ -356,6 +371,7 @@ module.exports = (r, ctx) => {
       `Prospects: ${o.prospects.total} total, ${o.prospects.new} new, ${o.prospects.contacted} contacted, ${o.prospects.replied} replied.`,
       `Clients: ${o.clients} active. ${o.inbox_open} alert(s)/idea(s) open.`,
       `AI spend yesterday: $${(o.spent_yesterday_cents / 100).toFixed(2)}.`,
+      ...(ctx.officeHealthLines ? await ctx.officeHealthLines() : []),
     ];
     const brief = await store.insert(OFFICE, 'briefs', { day: today(), text: lines.join('\n') });
     return { brief: brief.text };
@@ -364,7 +380,7 @@ module.exports = (r, ctx) => {
   RUN.creator = async () => (ctx.mod.studio ? ctx.mod.studio.createPosts() : { skipped: 'studio not loaded' });
   RUN.analyst = async () => (ctx.mod.studio ? ctx.mod.studio.analyze() : { skipped: 'studio not loaded' });
   RUN.renderer = async () => (ctx.mod.studio ? ctx.mod.studio.renderQueue() : { skipped: 'studio not loaded' });
-  const CADENCE_MIN = { analyst: 12 * 60, creator: 24 * 60, renderer: 10, scout: 24 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
+  const CADENCE_MIN = { health: 60, backup: 24 * 60, reflect: 7 * 24 * 60, analyst: 12 * 60, creator: 24 * 60, renderer: 10, scout: 24 * 60, qualifier: 30, writer: 30, onboarding: 60, manager: 7 * 24 * 60, billing: 6 * 60, briefing: 24 * 60 };
   async function runAgent(name, force = false) {
     if (!RUN[name]) throw L.notFound('no such agent');
     const st = await settings(); if (!force && !st.agents[name]) return { skipped: 'agent switched off' };
@@ -419,6 +435,9 @@ module.exports = (r, ctx) => {
     if (body.agents) patch.agents = { ...cur.agents, ...Object.fromEntries(Object.entries(body.agents).filter(([k]) => AGENTS.includes(k)).map(([k, v]) => [k, !!v])) };
     if (body.sender) patch.sender = { ...cur.sender, ...L.pick(body.sender, ['name', 'company', 'address']) };
     if (body.offer) patch.offer = { ...cur.offer, summary: L.str(body.offer.summary, 1000) || cur.offer.summary };
+    if (body.prompts && typeof body.prompts === 'object') patch.prompts = { ...cur.prompts, ...Object.fromEntries(Object.entries(body.prompts).filter(([k]) => /^[a-z_]{2,20}$/.test(k)).map(([k, v]) => [k, L.str(v, 2000) || ''])) };
+    if (body.ai) patch.ai = { model: /^[a-z0-9.-]{0,60}$/i.test(String(body.ai.model || '')) ? String(body.ai.model || '') : cur.ai.model };
+    if (body.booking) { const link = L.str(body.booking.link, 300) || ''; if (link && !/^https:\/\//.test(link)) throw L.bad('booking link must start with https://'); patch.booking = { ...cur.booking, link, label: L.str(body.booking.label, 80) || cur.booking.label }; }
     await saveSettings(patch);
     if (body.sending && body.sending.mode) await remember('fact', `Owner set sending mode to ${patch.sending.mode}${patch.sending.auto_kinds.length ? ' for ' + patch.sending.auto_kinds.join(', ') : ''} on ${today()}.`, { source: 'settings' });
     return settings();
@@ -459,17 +478,19 @@ module.exports = (r, ctx) => {
   r.post('/admin/office/chat', async ({ body }) => {
     L.need(body, 'message');
     const msg = L.str(body.message, 2000);
-    await store.insert(OFFICE, 'office_chat', { role: 'owner', text: msg, seq: seq() });
-    let reply;
+    const from = body.from === 'jarvis' ? 'jarvis' : 'owner';
+    await store.insert(OFFICE, 'office_chat', { role: from, text: msg, seq: seq() });
+    let reply, actions;
     const m = msg.match(/^\s*(remember|rule|note)\s*[:,-]?\s*(.+)$/is);
-    if (m) { await remember(m[1].toLowerCase() === 'rule' ? 'rule' : 'preference', m[2], { source: 'owner_chat', pinned: m[1].toLowerCase() === 'rule' }); reply = `Got it. I'll remember: "${L.str(m[2], 200)}"`; }
+    if (!m && ctx.officeChatAct) ({ reply, actions } = await ctx.officeChatAct(msg, from));
+    else if (m) { await remember(m[1].toLowerCase() === 'rule' ? 'rule' : 'preference', m[2], { source: 'owner_chat', pinned: m[1].toLowerCase() === 'rule' }); reply = `Got it. I'll remember: "${L.str(m[2], 200)}"`; }
     else {
       const hist = (await store.find(OFFICE, 'office_chat', {}, { order: 'seq', limit: 12 })).reverse().map(x => `${x.role === 'owner' ? 'Owner' : 'Donna'}: ${x.text}`).join('\n');
       const res = await think('chat', `You are Donna, the AI that runs the Donna.AI office for the owner. Be brief and direct, use short bullets. Use only the data and memory below; say so when you don't know. You cannot send anything without the owner's approval.\nMemory:\n${brainText(await recall(msg, 30))}\nOffice now: ${JSON.stringify(await overview())}`, `${hist}\nOwner: ${msg}\nDonna:`, 700);
       reply = res.ok ? res.text : res.over_budget ? "I've hit today's AI budget. Raise it in Settings or I'll be back tomorrow." : res.not_connected ? 'My AI key is not connected yet, so I can only take notes ("remember: ...") for now.' : 'I could not think that through just now: ' + res.error;
     }
-    await store.insert(OFFICE, 'office_chat', { role: 'donna', text: reply, seq: seq() });
-    return { reply };
+    await store.insert(OFFICE, 'office_chat', { role: 'donna', text: reply, seq: seq(), actions: actions || null });
+    return { reply, actions: actions || [] };
   }, 'admin');
   r.get('/admin/office/chat', async () => (await store.find(OFFICE, 'office_chat', {}, { order: 'seq', limit: 60 })).reverse(), 'admin');
 

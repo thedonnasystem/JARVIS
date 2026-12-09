@@ -149,7 +149,7 @@ module.exports = (r, ctx) => {
     const out = [];
     for (const m of mix) {
       if (!ENGINES[m.engine]) continue;
-      const mine = posts.filter(p => p.engine === m.engine);
+      const mine = posts.filter(p => (p.planned_engine || p.engine) === m.engine);
       let need = 0;
       if (m.per_day) need = Math.max(0, m.per_day - mine.filter(p => p.day === today).length);
       else if (m.every_days) { const last = mine.map(p => p.day).sort().pop(); need = !last || (Date.parse(today) - Date.parse(last)) / 864e5 >= m.every_days ? 1 : 0; }
@@ -256,7 +256,22 @@ module.exports = (r, ctx) => {
     const b = fs.readFileSync(out); fs.rmSync(dir, { recursive: true, force: true }); return b;
   }
   async function falKey() { const c = await ctx.integrations.connected(OFFICE, 'fal'); return c ? c.api_key : null; }
-  function engineFor(st, name) { const n = name || st.content.engine || 'hero_veo'; const e = ENGINES[n] || ENGINES.hero_veo; const model = (st.content.engine_models || {})[n] || e.model; return { ...e, name: ENGINES[n] ? n : 'hero_veo', model }; }
+  function engineFor(st, name) {
+    const n = ENGINES[name] ? name : ENGINES[st.content.engine] ? st.content.engine : 'hero_veo';
+    const ov = (st.content.engine_overrides || {})[n] || {};
+    return { ...ENGINES[n], ...ov, name: n, model: ov.model || (st.content.engine_models || {})[n] || ENGINES[n].model };
+  }
+  // Self-healing: if the planned engine's provider isn't connected, or it failed twice on this video, the next one in
+  // line makes it instead (owner can change the order in content.fallbacks). Her voice stays the same on every engine.
+  const FALLBACK = { heygen: ['omnihuman', 'hero_veo', 'hf_speak'], hero_veo: ['omnihuman', 'heygen', 'hf_speak'], omnihuman: ['hero_veo', 'heygen', 'hf_speak'], hf_speak: ['heygen', 'omnihuman', 'hero_veo'] };
+  function pickEngine(st, post, have) {
+    const first = engineFor(st, post.planned_engine || post.engine).name;
+    const chain = [first, ...(((st.content.fallbacks || {})[first]) || FALLBACK[first] || []).filter(n => ENGINES[n] && !ENGINES[n].own_voice)];   // an own-voice engine runs only when chosen directly
+    const ok = n => { const e = ENGINES[n]; return e.provider === 'heygen' ? have.heygen : e.provider === 'higgsfield' ? have.higgsfield : have.fal; };
+    const usable = chain.filter(ok);
+    if (!usable.length) return null;
+    return engineFor(st, (post.tries || 0) >= 2 && usable.length > 1 ? usable[1] : usable[0]);
+  }
   async function falSubmit(key, model, input) {
     const b = await j(await fetchImpl(`https://queue.fal.run/${model}`, { method: 'POST', headers: { authorization: 'Key ' + key, 'content-type': 'application/json' }, body: JSON.stringify(input) }));
     if (!b.request_id || !b.status_url || !b.response_url) throw new Error('fal gave no request id');
@@ -318,10 +333,12 @@ module.exports = (r, ctx) => {
     for (const post of await store.find(OFFICE, 'posts', { status: 'queued_render' }, { order: 'created_at', asc: true, limit: 3 })) {
       try {
         if (cap && (await premiumSpentToday()) >= cap) return { started, finished, stopped: 'daily premium video budget reached' };
-        const e = engineFor(st, post.engine);
+        const e = pickEngine(st, post, { fal: !!key, heygen: !!hg, higgsfield: !!hf });
+        if (!e) throw new Error('no video engine connected (HeyGen, fal.ai or Higgsfield)');
         if (!st.persona.image_media_id) throw new Error('character image missing');
         const est = Math.round((st.content.seconds || 15) * e.cents_per_sec + (e.sync_cents_per_sec ? (st.content.seconds || 15) * e.sync_cents_per_sec : 0) + sceneCents());
-        const okb = await contentBudgetOk(est, st); if (!okb.ok) return { started, finished, stopped: okb.why };
+        const okb = await contentBudgetOk(est, st);
+        if (!okb.ok) { if (/monthly/.test(okb.why) && ctx.notify) await ctx.notify('alert', 'Monthly content budget reached', `Videos are paused until next month (${okb.why}). Raise it in Content > What she posts if you want more.`, { key: 'content-budget:' + ctx.now().slice(0, 7) }); return { started, finished, stopped: okb.why }; }
         const imageId = await postImage(post, st);
         const imgUrl = publicUrl(imageId, 24 * 3600);
         const jobs = []; let secs = 0, syncSecs = 0;
@@ -379,7 +396,7 @@ module.exports = (r, ctx) => {
         }
         const cost = Math.round(secs * e.cents_per_sec + syncSecs * (e.sync_cents_per_sec || 0));
         await store.insert(OFFICE, 'office_runs', { agent: 'premium_video', day: ctx.now().slice(0, 10), cost_cents: cost, status: 'ok', summary: `${e.name} ${post.id}` });
-        await store.update(OFFICE, 'posts', post.id, { status: 'rendering', mode: 'fal', engine: e.name, jobs, est_cost_cents: cost, submitted_at: ctx.now(), error: null });
+        await store.update(OFFICE, 'posts', post.id, { status: 'rendering', mode: 'fal', engine: e.name, planned_engine: post.planned_engine || post.engine || e.name, fallback: (post.planned_engine || post.engine) && e.name !== (post.planned_engine || post.engine) ? e.name : null, jobs, est_cost_cents: cost, submitted_at: ctx.now(), error: null });
         started++;
       } catch (e) { await failPost(post, e.message); }
     }
@@ -405,7 +422,8 @@ module.exports = (r, ctx) => {
   }
   async function failPost(post, error) {
     const tries = (post.tries || 0) + 1;
-    await store.update(OFFICE, 'posts', post.id, tries < 3 ? { status: 'queued_render', tries, error } : { status: 'failed', tries, error });
+    await store.update(OFFICE, 'posts', post.id, tries < 4 ? { status: 'queued_render', tries, error } : { status: 'failed', tries, error });
+    if (tries >= 4 && ctx.notify) await ctx.notify('alert', `A video failed 4 times: "${L.str(post.hook, 60)}"`, `Last error: ${L.str(error, 300)}. Every backup engine was tried.`, { key: 'post-failed:' + post.id });
   }
   // Which video model the worker has loaded: the talking head (24 GB+) or the 5B clips (16 GB).
   async function workerMode(w) {
@@ -624,7 +642,7 @@ module.exports = (r, ctx) => {
     const conn = await connectedPlatforms();
     const voiceOk = st.persona.voice.provider === 'elevenlabs' ? !!(await ctx.integrations.connected(OFFICE, 'elevenlabs')) : true;
     const w = await worker(); const health = await workerHealth();
-    return { ...st, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, { label: e.label, cents_per_sec: e.cents_per_sec }])), fal: { connected: !!(await falKey()) }, higgsfield: { connected: !!(await hfCreds()) }, scenes: { connected: !!(await ark()), cents_per_image: sceneCents() }, budget: { monthly_cents: L.num(st.content.monthly_cents, 25000), spent_month_cents: await contentSpentMonth() }, premium: { connected: !!(await heygen()), spent_today_cents: await premiumSpentToday(), cents_per_min: hgCentsPerMin() }, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
+    return { ...st, engines: Object.fromEntries(Object.keys(ENGINES).map(k => { const e = engineFor(st, k); return [k, { label: e.label, cents_per_sec: e.cents_per_sec, sync_cents_per_sec: e.sync_cents_per_sec || 0, model: e.model || null, fallbacks: ((st.content.fallbacks || {})[k]) || FALLBACK[k] || [] }]; })), fal: { connected: !!(await falKey()) }, higgsfield: { connected: !!(await hfCreds()) }, scenes: { connected: !!(await ark()), cents_per_image: sceneCents() }, budget: { monthly_cents: L.num(st.content.monthly_cents, 25000), spent_month_cents: await contentSpentMonth() }, premium: { connected: !!(await heygen()), spent_today_cents: await premiumSpentToday(), cents_per_min: hgCentsPerMin() }, worker: { ...health, mode: w && health.up ? await workerMode(w) : null }, voice_ready: voiceOk, platforms: Object.fromEntries(PLATFORMS.map(p => [p, !!conn[p]])), ffmpeg: !!ffmpegPath(),
       counts: ['queued_render', 'rendering', 'waiting_approval', 'published', 'failed'].reduce((m, s) => ({ ...m, [s]: posts.filter(x => x.status === s).length }), {}) };
   }, 'admin');
   r.patch('/admin/studio/settings', async ({ body }) => {
@@ -635,6 +653,8 @@ module.exports = (r, ctx) => {
       c.renderer = c.renderer === 'gpu' ? 'gpu' : 'auto'; c.premium_daily_cents = Math.max(0, L.money(c.premium_daily_cents));
       if (body.content.engine) c.engine = ENGINES[body.content.engine] ? body.content.engine : (cur.content.engine || 'hero_veo');
       if (Array.isArray(body.content.mix)) c.mix = body.content.mix.filter(m => m && ENGINES[m.engine]).slice(0, 6).map(m => (m.every_days ? { engine: m.engine, every_days: Math.max(1, Math.min(14, L.num(m.every_days, 2))) } : { engine: m.engine, per_day: Math.max(0, Math.min(6, L.num(m.per_day, 1))) }));
+      if (body.content.engine_overrides && typeof body.content.engine_overrides === 'object') c.engine_overrides = Object.fromEntries(Object.entries(body.content.engine_overrides).filter(([k, v]) => ENGINES[k] && v && typeof v === 'object').map(([k, v]) => [k, Object.fromEntries(Object.entries({ label: L.str(v.label, 80), model: /^[a-z0-9-]+\/[a-z0-9./_-]+$/i.test(String(v.model || '')) ? v.model : null, sync_model: /^[a-z0-9-]+\/[a-z0-9./_-]+$/i.test(String(v.sync_model || '')) ? v.sync_model : null, cents_per_sec: v.cents_per_sec !== undefined && v.cents_per_sec !== '' ? Math.max(0, Math.min(500, Number(v.cents_per_sec) || 0)) : null, sync_cents_per_sec: v.sync_cents_per_sec !== undefined && v.sync_cents_per_sec !== '' ? Math.max(0, Math.min(500, Number(v.sync_cents_per_sec) || 0)) : null }).filter(([, x]) => x !== null && x !== ''))]));
+      if (body.content.fallbacks && typeof body.content.fallbacks === 'object') c.fallbacks = Object.fromEntries(Object.entries(body.content.fallbacks).filter(([k, v]) => ENGINES[k] && Array.isArray(v)).map(([k, v]) => [k, v.filter(n => ENGINES[n] && !ENGINES[n].own_voice && n !== k).slice(0, 4)]));
       if (body.content.engine_models && typeof body.content.engine_models === 'object') c.engine_models = Object.fromEntries(Object.entries(body.content.engine_models).filter(([k, v]) => ENGINES[k] && /^[a-z0-9-]+\/[a-z0-9./_-]+$/i.test(String(v))));
       c.posts_per_day = Math.max(0, Math.min(6, L.num(c.posts_per_day, 2))); c.seconds = Math.max(6, Math.min(30, L.num(c.seconds, 15)));
       c.platforms = (c.platforms || []).filter(p => PLATFORMS.includes(p)); c.pillars = (c.pillars || []).map(x => L.str(x, 120)).filter(Boolean).slice(0, 12); c.tone = L.str(c.tone, 200);
@@ -708,5 +728,5 @@ module.exports = (r, ctx) => {
     return { __raw: true, body: m.buf, headers: { 'content-type': m.mime } };
   }, 'public');
 
-  return { createPosts, renderQueue, writePosts, chunks, settings, analyze, fetchMetrics };
+  return { createPosts, renderQueue, writePosts, chunks, settings, saveSettings: save, analyze, fetchMetrics, pickEngine };
 };

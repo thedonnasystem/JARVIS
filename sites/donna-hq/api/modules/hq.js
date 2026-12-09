@@ -64,6 +64,10 @@ module.exports = (r, ctx) => {
       ['YouTube', await I('youtube'), 'Railway: YOUTUBE_CLIENT_ID / SECRET / REFRESH_TOKEN'],
       ['TikTok', await I('tiktok'), 'Railway: TIKTOK_ACCESS_TOKEN'],
       ['Admin token (Jarvis access)', !!ctx.env.DONNA_ADMIN_TOKEN, 'Railway: DONNA_ADMIN_TOKEN = any 40+ random characters'],
+      ['Donna can message you (Telegram)', !!(ctx.env.TELEGRAM_BOT_TOKEN && ctx.env.DONNA_OWNER_CHAT_ID), 'Send Jarvis /railway again: he copies his bot token + your chat id to Donna'],
+      ['Booking link (free AI consultation)', !!(o.booking && o.booking.link), 'Cal.com: make a 20-min event, paste its link in HQ > Donna > Settings'],
+      ['Bookings land in HQ (Cal.com webhook)', !!ctx.env.CALCOM_WEBHOOK_SECRET, 'Cal.com: Settings > Developer > Webhooks > /api/hooks/calcom with a secret; Jarvis: /setkey CALCOM_WEBHOOK_SECRET'],
+      ['Reads replies to her emails', !!ctx.env.INBOUND_EMAIL_SECRET, 'Jarvis: /setkey INBOUND_EMAIL_SECRET <any long random text>; then forward replies to /api/hooks/inbound-email/<that text> (Resend inbound, Make or Zapier)'],
     ].map(([label, done, how]) => ({ label, done: !!done, how }));
     return { ready: items.filter(i => i.done).length, total: items.length, items };
   }, 'admin');
@@ -105,7 +109,7 @@ module.exports = (r, ctx) => {
     if (params.biz === 'donna') Object.assign(patch, { tags: [...new Set([...(contact.tags || []), 'prospect', 'inbound'])], inbound: true, qualified_at: ctx.now(), score: 90, fit_reason: 'They contacted us through the website', stage: contact.stage || 'New' });
     await store.update(params.biz, 'contacts', contact.id, patch);
     if (d.message) await store.insert(params.biz, 'notes', { contact_id: contact.id, text: L.str(d.message, 2000), by: 'website form' });
-    if (params.biz === 'donna') await store.insert('donna', 'office_inbox', { kind: 'inquiry', title: `New website inquiry: ${d.name || d.business || d.email || d.phone}`, detail: L.str(d.message, 300) || '', ref: contact.id, status: 'open' });
+    if (params.biz === 'donna') await store.insert('donna', 'office_inbox', { kind: 'inquiry', title: `New website inquiry: ${d.name || d.business || d.email || d.phone}`, detail: L.str(d.message, 300) || '', ref: contact.id, status: 'open', urgent: true });
     return { ok: true };
   }, 'hook');
 

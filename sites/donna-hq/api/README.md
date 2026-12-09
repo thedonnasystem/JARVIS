@@ -109,5 +109,22 @@ Retell custom functions are: `check_availability`, `book_appointment`, `send_boo
   - `/hq` is Donna HQ, the owner app: Today, Approve, Prospects, Clients, Donna. The earlier screen is at `/hq/classic`.
   - `/app` is each client's own app, opened with their access code.
 
+## Autopilot (api/modules/autopilot.js)
+- Chat that acts: POST /admin/office/chat {message, from?: "jarvis"} -> Donna answers and runs actions from a fixed list
+  (find_prospects, run_agent, pause/resume emails|prospecting|content|all, set_stage, draft_offer, make_video, remember,
+  set_budget, add_target). Emails and posts still wait in Approve.
+- Memory: BM25 recall with stemming (api/recall.js), pinned rules first; weekly "reflect" agent writes a summary into the brain.
+- Pings: every alert goes to the HQ inbox; urgent ones (hot reply, booking, inquiry, breakage) go to Telegram
+  (TELEGRAM_BOT_TOKEN + DONNA_OWNER_CHAT_ID), bundled, max 6/hour, only urgent 22:00-07:00. POST /admin/notify/test.
+- Replies: POST /hooks/inbound-email/:INBOUND_EMAIL_SECRET with {from, subject, text} (also Resend inbound, Postmark,
+  Mailgun shapes). Stops follow-ups, classifies, drafts an answer with the booking link (reply_email approval), unsubscribes.
+- Bookings: POST /hooks/calcom (X-Cal-Signature-256 = HMAC-SHA256 of the body with CALCOM_WEBHOOK_SECRET) -> Demo booked.
+- Health (hourly, retries stuck videos), backup (daily gzip JSON to media, 14 kept: GET /admin/office/backups[/:id]).
+- Weekly proposals: inbox kind "proposal"; POST /admin/office/inbox/:id/apply applies a rule or an allowed setting.
+- Report: GET /admin/office/report; POST /admin/office/report/claim (first=true once a day, for Jarvis).
+- No-code config: office settings prompts.{job}, ai.model, booking.link; studio content.engine_overrides, content.fallbacks.
+- Video engines fall back automatically (not connected, or failed twice): heygen -> omnihuman -> hero_veo -> hf_speak, etc.
+
 ## Backlog (owner decisions)
 - Premium clients only: their app lets them change the colour palette. Same theme and design, different colours. Not now (owner, Dec 8).
+- 24/7 client support line (Help chat in the client app + email/text; phone later): diagnose + safe self-fixes, code fixes via Jarvis with owner approval. Proposed Dec 8, waiting for green light.
