@@ -457,7 +457,7 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
 
   // ----- sections, scroll, pointer
   const sections = Array.from(document.querySelectorAll<HTMLElement>('[data-scene]'));
-  let keys: number[] = [], names: string[] = [], sides: number[] = [];
+  let keys: number[] = [], names: string[] = [], sides: number[] = [], centres: number[] = [];
   // Owner (Nov 28): wherever a section uses only one half of the screen, the instrument moves into the EMPTY half and fills it. The page is measured:
   // the area its text, cards, lists and forms cover in each half of the screen. Under 28% of it on one side = that side is free (+1 right, -1 left).
   // Phones (one column) keep the per-section states.
@@ -476,25 +476,41 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
     const t = L + R;
     return t <= 0 ? 0 : R < 0.28 * t ? 1 : L < 0.28 * t ? -1 : 0;
   };
+  // Owner (Dec 9): the coin sits dead centre of the empty space, measured from the edge of the section's text to the edge of the screen.
+  const freeCentre = (el: HTMLElement, side: number) => {
+    const vw = window.innerWidth, mid = vw / 2;
+    let edge = side > 0 ? 0 : vw;
+    el.querySelectorAll<HTMLElement>(CONTENT).forEach((n) => {
+      const r = n.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) return;
+      if (side > 0 && r.left < mid) edge = Math.max(edge, Math.min(r.right, mid * 1.3));
+      if (side < 0 && r.right > mid) edge = Math.min(edge, Math.max(r.left, mid * 0.7));
+    });
+    const x = side > 0 ? (edge + vw) / 2 : edge / 2;
+    return (x / vw) * 2 - 1;   // -1 left edge .. +1 right edge
+  };
   const measure = () => {
     const vh = window.innerHeight;
     keys = [];
     names = [];
     sides = [];
+    centres = [];
     sections.forEach((el, i) => {
       const r = el.getBoundingClientRect(), top = r.top + window.scrollY;
       const k = i === 0 ? 0 : Math.max(top - vh * 0.25, top + r.height / 2 - vh / 2);
       keys.push(Math.max(k, keys.length ? keys[keys.length - 1] + 1 : 0));
       names.push(el.dataset.scene || 'hero');
-      sides.push(freeSide(el));
+      const sd = freeSide(el);
+      sides.push(sd);
+      centres.push(sd ? freeCentre(el, sd) : 0);
     });
   };
   // a section with a free half: the instrument centred in that half, near and bright, the camera square on; the section's own effects stay
-  const placed = (st: State, side: number): State => {
+  const placed = (st: State, side: number, centre = side * 0.5): State => {
     if (!side) return st;
     const iz = -1.2, d = st.cz - iz, aspect = W && H ? W / H : 1.6;   // W, H: set by resize() before the first frame
     const half = Math.tan((camera.fov * Math.PI) / 360) * d * aspect;
-    return { ...st, ix: side * 0.5 * half, iy: 0, iz, is: Math.max(st.is, 0.95), cx: 0, cy: 0, lx: 0, ly: 0, lz: 0,
+    return { ...st, ix: centre * half, iy: 0, iz, is: Math.max(st.is, 0.95), cx: 0, cy: 0, lx: 0, ly: 0, lz: 0,
              dim: Math.max(st.dim, 0.9), spread: Math.max(st.spread, 0.6) };
   };
   const table = () => (mobile ? MOB : DESK);
@@ -506,7 +522,7 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
     let i = 0;
     while (i < keys.length - 1 && y >= keys[i + 1]) i++;
     const j = Math.min(i + 1, names.length - 1);
-    const a = placed(tb[names[i]] || tb.hero, sides[i] || 0), b = placed(tb[names[j]] || tb[names[i]] || tb.hero, sides[j] || 0);
+    const a = placed(tb[names[i]] || tb.hero, sides[i] || 0, centres[i]), b = placed(tb[names[j]] || tb[names[i]] || tb.hero, sides[j] || 0, centres[j]);
     const f = i >= keys.length - 1 ? 0 : ease(clamp01((y - keys[i]) / (keys[i + 1] - keys[i])));
     for (const k in a) target[k] = a[k] + (b[k] - a[k]) * f;
     return target;
@@ -598,10 +614,13 @@ export function mount(canvas: HTMLCanvasElement, o: Options) {
     heart.rotation.y = time * 0.25;
     core.rotation.set(0.32, time * 0.22, 0.12);
     if (coinMode) {
-      // Owner (Nov 28): she stands upright (the instrument's tilt is cancelled for the coin) and spins on her vertical axis like a coin on its edge:
-      // a slow turn, and every 9 s a quick 1080 (three full turns, eased), so she always lands face-on again. ?coinface=1 holds her face-on (checks).
-      const P = 9, W = 1.7, p = time % P, flourish = Math.floor(time / P) * 6 * Math.PI + ease(clamp01(p / W)) * 6 * Math.PI;
-      const ang = /[?&]coinface=1\b/.test(location.search) ? 0 : time * 0.45 + flourish;
+      // Owner (Nov 28 / Dec 9): she stands upright and faces the viewer. Every 9 s she does a quick 1080 (three full turns, eased in and out)
+      // and lands exactly face-on; between turns she only sways a few degrees, so the logo is always readable. ?coinface=1 holds her face-on.
+      const P = 9, W = 1.6, p = time % P;
+      const turn = p < W ? ease(clamp01(p / W)) * 6 * Math.PI : 0;
+      const sway = p < W ? 0 : Math.sin(((p - W) / (P - W)) * 2 * Math.PI) * 0.22;
+      const cf = /[?&]coinface=(\d)/.exec(location.search);
+      const ang = cf ? (+cf[1] - 1) * Math.PI : turn + sway;   // ?coinface=1 front, =2 back (checks)
       coinSpin.setFromEuler(coinEuler.set(0, ang, 0));
       coin.quaternion.copy(inst.quaternion).invert().multiply(coinSpin);
     }
