@@ -2512,6 +2512,7 @@ async def donna_decide_callback(update: Update, context: ContextTypes.DEFAULT_TY
             msg = donna_decision_text(approve, r)
         except Exception as e:
             msg = f"Donna couldn't record that: {str(e)[:200]}"
+            approve = False      # nothing to rate
     try:
         await q.answer(hq_core.popup_for(q.from_user.id, msg))
     except Exception:
@@ -2520,7 +2521,37 @@ async def donna_decide_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await q.edit_message_reply_markup(reply_markup=None)
     except Exception:
         pass
+    if approve and _APPROVAL_ID.match(aid):
+        # Owner (Dec 13 2026): "those videos I approved are all 6/10". Approving isn't loving it, so each approval asks for a 1-10.
+        await hq_core.send_to(context.bot, q.message.chat_id, msg + "\nHow good is it, 1 to 10? Only 8+ becomes the style Donna copies.",
+                              reply_markup=rating_buttons(aid))
+        return
     await hq_core.send_to(context.bot, q.message.chat_id, msg)
+
+
+def rating_buttons(aid: str) -> InlineKeyboardMarkup:
+    row = lambda a, b: [InlineKeyboardButton(str(n), callback_data=f"rt:{n}:{aid}") for n in range(a, b + 1)]
+    return InlineKeyboardMarkup([row(1, 5), row(6, 10)])
+
+
+async def rating_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    try:
+        await q.answer()
+    except Exception:
+        pass
+    if not _is_owner(q.from_user.id):
+        return
+    _, n, aid = q.data.split(":", 2)
+    if not (n.isdigit() and 1 <= int(n) <= 10 and _APPROVAL_ID.match(aid)):
+        return
+    import hq_railway
+    try:
+        await asyncio.to_thread(hq_railway.donna_api, "POST", f"/admin/office/approvals/{aid}/rate", {"rating": int(n)})
+        msg = f"Rated {n}/10." + (" Donna will match this one." if int(n) >= 8 else " Donna will aim higher than this.")
+    except Exception as e:
+        msg = f"Donna couldn't record the rating: {str(e)[:200]}"
+    await hq_core.edit_callback(q, msg)
 
 
 def history_text(chat_id: int, limit: int = 50) -> str:
@@ -2999,6 +3030,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(paid_callback, pattern=r"^pa:[yn]$"))
     app.add_handler(CallbackQueryHandler(donna_decide_callback, pattern=r"^dn:[yn]:"))
     app.add_handler(CallbackQueryHandler(reject_reason_callback, pattern=r"^dr:[a-z]+:"))
+    app.add_handler(CallbackQueryHandler(rating_callback, pattern=r"^rt:\d+:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
 
