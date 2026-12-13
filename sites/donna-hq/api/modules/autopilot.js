@@ -352,7 +352,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
   };
 
   // ---- backup ------------------------------------------------------------------------------------------------------
-  const BACKUP = { [OFFICE]: ['settings', 'contacts', 'approvals', 'decisions', 'brain', 'office_settings', 'office_state', 'office_inbox', 'office_chat', 'briefs', 'messages', 'suppressions', 'posts', 'post_metrics', 'content_insights', 'studio_settings', 'inbound_emails', 'office_bookings', 'ig_engaged', 'ig_dm_handled'], [S.SYSTEM]: ['businesses', 'invoices', 'plans'] };
+  const BACKUP = { [OFFICE]: ['settings', 'contacts', 'approvals', 'decisions', 'brain', 'office_settings', 'office_state', 'office_inbox', 'office_chat', 'briefs', 'messages', 'suppressions', 'posts', 'post_metrics', 'content_insights', 'studio_settings', 'inbound_emails', 'office_bookings', 'ig_engaged', 'ig_dm_handled', 'glitch_log'], [S.SYSTEM]: ['businesses', 'invoices', 'plans'] };
   async function backup() {
     const data = {}, counts = {};
     for (const [t, cols] of Object.entries(BACKUP)) for (const c of cols) { const rows = await store.find(t, c, {}, { limit: 50000 }); data[`${t}/${c}`] = rows; counts[`${t}/${c}`] = rows.length; }

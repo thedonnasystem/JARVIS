@@ -371,3 +371,27 @@ test('Instagram bot: every commenter gets one DM (keyword ones a public reply to
     assert.match(writer, /comment "DONNA"/);
   } finally { await t.close(); }
 });
+
+test('glitch memory: kinds of glitches seen (and the owner\'s visual reasons) become standing must-haves in every future prompt; an engine that keeps glitching is skipped', async () => {
+  const t = await boot({ HEYGEN_API_KEY: 'hg', ELEVENLABS_API_KEY: 'xi', FAL_KEY: 'fk', COMFYUI_SELFHOST_URL: '' });
+  try {
+    const S = t.api.ctx.mod.studio, st = t.api.ctx.store;
+    assert.equal((await S.refreshGuard()).guard, '', 'nothing learned yet');
+    await S.logGlitch({ id: 'p1', engine: 'heygen' }, ['finger stuck to the phone'], 'check');
+    assert.equal((await S.refreshGuard()).guard, '', 'one sighting is not a pattern');
+    await S.logGlitch({ id: 'p2', engine: 'heygen' }, ['extra fingers on her right hand'], 'check');
+    await st.insert('donna', 'decisions', { kind: 'content_post', approved: false, feedback: 'her hair looks messed up' });
+    const g = (await S.refreshGuard()).guard;
+    assert.match(g, /hands resting out of frame/); assert.match(g, /hair neat/, 'one owner rejection is enough');
+    assert.doesNotMatch(g, /no phone, camera or device/, 'the phone glitch was seen once only');
+    assert.doesNotMatch(g, /glasses/);
+    for (let i = 0; i < 6; i++) await st.insert('donna', 'posts', { engine: 'heygen', qa: 'flagged', status: 'waiting_approval' });
+    await S.refreshGuard();
+    const st0 = await S.settings();
+    const post = { planned_engine: 'heygen', tries: 0 };
+    const e = S.pickEngine(st0, post, { fal: true, heygen: true, higgsfield: false });
+    assert.notEqual(e.name, 'heygen'); assert.equal(post.glitch_switch.from, 'heygen');
+    const glitches = (await t.call('GET', '/admin/studio/glitches')).body;
+    assert.ok(glitches.engines.heygen.rate >= 0.6 && glitches.log.length === 2);
+  } finally { await t.close(); }
+});

@@ -221,7 +221,7 @@ module.exports = (r, ctx) => {
         const b = await j(await fetchImpl(`${HG}/v3/videos`, { method: 'POST', headers: h, body: JSON.stringify({
           type: 'image', title: post.hook, image: { type: 'base64', media_type: img.mime, data: img.buf.toString('base64') }, audio_url: publicUrl(voice_media_id, 24 * 3600),
           aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium',
-          motion_prompt: `Natural UGC-style delivery to camera (no phone in her hands)${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, hands relaxed and mostly below frame.`.slice(0, 500) }) }));
+          motion_prompt: `Natural UGC-style delivery to camera (no phone in her hands)${', ' + sceneOf(post)}; subtle head movement, warm expressions, hands relaxed and mostly below frame.`.slice(0, 500) }) }));
         const id = (b.data && b.data.video_id) || b.video_id; if (!id) throw new Error('HeyGen gave no video id');
         const cost = Math.round(Math.max(v.seconds, 5) / 60 * hgCentsPerMin());
         await store.insert(OFFICE, 'office_runs', { agent: 'premium_video', day: ctx.now().slice(0, 10), cost_cents: cost, status: 'ok', summary: 'HeyGen ' + id });
@@ -275,7 +275,7 @@ module.exports = (r, ctx) => {
     const refs = []; for (const id of base.slice(0, 6)) { const m = await getMedia(id); if (m) refs.push(`data:${m.mime};base64,${m.buf.toString('base64')}`); }
     const b = await j(await fetchImpl(ARK, { method: 'POST', headers: { authorization: 'Bearer ' + a.key, 'content-type': 'application/json' }, body: JSON.stringify({
       model: a.model, image: refs, size: '1600x2848', response_format: 'b64_json', watermark: false,
-      prompt: `The exact same woman as in the reference photos (same face, same hair, same glasses, same style: ${st.persona.look}). New scene: ${post.scene || 'a modern office'}. Vertical 9:16 photo from a phone propped on the desk, she looks straight into the camera, mouth closed, hands resting out of frame, no phone or device in her hands, hair neat and smooth, natural light, real skin texture, candid UGC look, no text.`.slice(0, 2000) }) }));
+      prompt: `The exact same woman as in the reference photos (same face, same hair, same glasses, same style: ${st.persona.look}). New scene: ${post.scene || 'a modern office'}. ${GUARD} Vertical 9:16 photo from a phone propped on the desk, she looks straight into the camera, mouth closed, hands resting out of frame, no phone or device in her hands, hair neat and smooth, natural light, real skin texture, candid UGC look, no text.`.slice(0, 2000) }) }));
     const d = (b.data || [])[0] || {}; if (!d.b64_json) throw new Error('the scene image came back empty');
     const id = await putMedia(Buffer.from(d.b64_json, 'base64'), 'image/jpeg', 'scene ' + post.id);
     await store.insert(OFFICE, 'office_runs', { agent: 'scene_image', day: ctx.now().slice(0, 10), cost_cents: sceneCents(), status: 'ok', summary: 'scene ' + post.id });
@@ -305,7 +305,10 @@ module.exports = (r, ctx) => {
     const usable = chain.filter(ok);
     if (!usable.length) return null;
     if (post.bakeoff) return usable[0] === first ? engineFor(st, first) : null;   // a side-by-side test must use the engine it is testing
-    return engineFor(st, (post.tries || 0) >= 2 && usable.length > 1 ? usable[1] : usable[0]);
+    let pick = (post.tries || 0) >= 2 && usable.length > 1 ? usable[1] : usable[0];
+    const bad = n => { const g = ENGINE_GLITCH[n]; return g && g.n >= 5 && g.rate >= 0.6; };
+    if (bad(pick)) { const alt = usable.find(n => n !== pick && !bad(n)); if (alt) { post.glitch_switch = { from: pick, to: alt }; pick = alt; } }
+    return engineFor(st, pick);
   }
   async function falSubmit(key, model, input) {
     const b = await j(await fetchImpl(`https://queue.fal.run/${model}`, { method: 'POST', headers: { authorization: 'Key ' + key, 'content-type': 'application/json' }, body: JSON.stringify(input) }));
@@ -369,6 +372,7 @@ module.exports = (r, ctx) => {
         if (cap && (await premiumSpentToday()) >= cap) return { started, finished, stopped: 'daily premium video budget reached' };
         const e = pickEngine(st, post, { fal: !!key, heygen: !!hg, higgsfield: !!hf });
         if (!e) throw new Error('no video engine connected (HeyGen, fal.ai or Higgsfield)');
+        if (post.glitch_switch && ctx.notify) { const g = post.glitch_switch, r = ENGINE_GLITCH[g.from]; await ctx.notify('alert', `Videos: switched from ${g.from} to ${g.to}`, `${g.from} had glitches in ${Math.round(r.rate * r.n)} of its last ${r.n} checked videos.`, { key: `glitch-switch:${g.from}:${ctx.now().slice(0, 10)}` }); }
         if (!st.persona.image_media_id) throw new Error('character image missing');
         const est = Math.round((st.content.seconds || 15) * e.cents_per_sec + (e.sync_cents_per_sec ? (st.content.seconds || 15) * e.sync_cents_per_sec : 0) + sceneCents());
         const okb = await contentBudgetOk(est, st);
@@ -388,7 +392,7 @@ module.exports = (r, ctx) => {
             secs += v.seconds;
             const b = await j(await fetchImpl(`${HG}/v3/videos`, { method: 'POST', headers: hg, body: JSON.stringify({
               type: 'image', title: post.hook, image: { type: 'base64', media_type: img.mime, data: img.buf.toString('base64') }, audio_url: publicUrl(am, 24 * 3600),
-              aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium', motion_prompt: `Natural UGC-style delivery to camera (no phone in her hands)${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, hands relaxed and mostly below frame.`.slice(0, 500) }) }));
+              aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium', motion_prompt: `Natural UGC-style delivery to camera (no phone in her hands)${', ' + sceneOf(post)}; subtle head movement, warm expressions, hands relaxed and mostly below frame.`.slice(0, 500) }) }));
             const id = (b.data && b.data.video_id) || b.video_id; if (!id) throw new Error('HeyGen gave no video id');
             jobs.push({ provider: 'heygen', request_id: id, done: false });
             continue;
@@ -402,7 +406,7 @@ module.exports = (r, ctx) => {
             const duration = v.seconds <= 5 ? 5 : v.seconds <= 10 ? 10 : 15;
             const b = await j(await fetchImpl(HF + e.model, { method: 'POST', headers: hf, body: JSON.stringify({ params: {
               input_image: { type: 'image_url', image_url: imgUrl }, input_audio: { type: 'audio_url', audio_url: publicUrl(am, 24 * 3600) },
-              prompt: `Candid UGC video, natural, confident and warm, no phone in her hands, hair neat. ${post.scene || ''}`.slice(0, 500), quality: 'high', duration } }) }));
+              prompt: `Candid UGC video, natural, confident and warm, no phone in her hands, hair neat. ${sceneOf(post)}`.slice(0, 500), quality: 'high', duration } }) }));
             if (!b.id) throw new Error('Higgsfield gave no job id');
             jobs.push({ provider: 'higgsfield', request_id: b.id, done: false });
             continue;
@@ -413,7 +417,7 @@ module.exports = (r, ctx) => {
             const shot = v.seconds <= 3.8 ? 4 : v.seconds <= 5.8 ? 6 : 8;
             secs += shot; syncSecs += v.seconds;
             const sub = await falSubmit(key, e.model, { image_url: imgUrl, aspect_ratio: '9:16', duration: `${shot}s`, generate_audio: false, resolution: '1080p',
-              prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical UGC video filmed on a phone propped on the desk (no phone or device visible), natural light, real skin texture. She talks to the camera naturally with expressive face and light hand gestures, as if speaking. No captions, no text, no music.`.slice(0, 2000) });
+              prompt: `${st.persona.look}. ${sceneOf(post)}. Candid vertical UGC video filmed on a phone propped on the desk (no phone or device visible), natural light, real skin texture. She talks to the camera naturally with expressive face and light hand gestures, as if speaking. No captions, no text, no music.`.slice(0, 2000) });
             jobs.push({ ...sub, stage: 'video', sync_model: e.sync_model, audio_url: publicUrl(am, 24 * 3600), done: false });
             continue;
           }
@@ -421,11 +425,11 @@ module.exports = (r, ctx) => {
             const v = await speak(text, st.persona.voice);
             const am = await putMedia(v.buf, v.mime, 'voice ' + post.id);
             secs += v.seconds;
-            input = { image_url: imgUrl, audio_url: publicUrl(am, 24 * 3600), resolution: '1080p', prompt: `${st.persona.look}. ${post.scene || ''}. Natural, candid UGC video, talking to camera, no phone in her hands, hair neat and still.`.slice(0, 1500) };
+            input = { image_url: imgUrl, audio_url: publicUrl(am, 24 * 3600), resolution: '1080p', prompt: `${st.persona.look}. ${sceneOf(post)}. Natural, candid UGC video, talking to camera, no phone in her hands, hair neat and still.`.slice(0, 1500) };
           } else {
             secs += e.secs || 8;
             input = { image_url: imgUrl, aspect_ratio: '9:16', duration: `${e.secs || 8}s`, generate_audio: true, resolution: '1080p',
-              prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical UGC video filmed on a phone propped on the desk (no phone or device visible), natural light, real skin texture. She looks into the camera and says, in a confident warm voice: "${text.replace(/"/g, "'")}" No captions, no music.`.slice(0, 2000) };
+              prompt: `${st.persona.look}. ${sceneOf(post)}. Candid vertical UGC video filmed on a phone propped on the desk (no phone or device visible), natural light, real skin texture. She looks into the camera and says, in a confident warm voice: "${text.replace(/"/g, "'")}" No captions, no music.`.slice(0, 2000) };
           }
           if (!key) throw new Error('fal.ai not connected (FAL_KEY)');
           jobs.push({ ...(await falSubmit(key, e.model, input)), done: false });
@@ -440,6 +444,7 @@ module.exports = (r, ctx) => {
   }
 
   async function renderQueue() {
+    await refreshGuard();
     const st0 = await settings();
     if (st0.content.renderer !== 'gpu') { const k = await falKey(); if (k || (await hfCreds()) || (await heygen())) return renderFal(k, st0); }
     const h = st0.content.renderer === 'premium' ? await heygen() : null;
@@ -482,11 +487,50 @@ module.exports = (r, ctx) => {
       return { checked: true, pass: j.pass, problems: (Array.isArray(j.problems) ? j.problems : []).map(x => L.str(x, 160)).slice(0, 5) };
     } catch { return { checked: false }; }
   }
+  // ---- glitch memory (Dec 13 2026: "she should learn to create content without glitches") -----------------------------------
+  // Every glitch her check finds, and every visual reason the owner rejects a video for, is logged by kind. Kinds seen before
+  // become standing "avoid" instructions in EVERY future scene and video prompt (not just a re-render), and an engine that keeps
+  // glitching (6 of its last 10 checked videos) is skipped for the next best one, with one note to the owner.
+  const GLITCH_KINDS = [
+    { k: 'hands', re: /finger|hand|thumb|nail|wrist|arm/i, fix: 'hands resting out of frame, no visible fingers' },
+    { k: 'device', re: /phone|camera|device|screen|laptop|tablet/i, fix: 'no phone, camera or device anywhere in the frame' },
+    { k: 'hair', re: /hair/i, fix: 'hair neat, smooth and tied back, exactly the same in every frame' },
+    { k: 'face', re: /face|eye|teeth|tooth|mouth|lip|smile|skin|jaw/i, fix: 'natural face with steady eyes, natural teeth and no warping' },
+    { k: 'glasses', re: /glass/i, fix: 'glasses straight and symmetrical, same shape throughout' },
+    { k: 'text', re: /text|logo|letter|sign|word/i, fix: 'no text, signs or logos anywhere' },
+    { k: 'objects', re: /object|background|cup|desk|wall|plant|chang|appear|disappear|morph/i, fix: 'a simple, still background with few objects that never change' },
+    { k: 'body', re: /limb|body|shoulder|neck|extra|duplicate/i, fix: 'normal body proportions, one person, nothing duplicated' },
+  ];
+  const kindsOf = texts => GLITCH_KINDS.filter(g => texts.some(t => g.re.test(String(t || '')))).map(g => g.k);
+  let GUARD = '', ENGINE_GLITCH = {};
+  const sceneOf = post => [post.scene, GUARD].filter(Boolean).join('. ');
+  async function refreshGuard() {
+    try {
+      const since = new Date(Date.parse(ctx.now()) - 60 * 864e5).toISOString();
+      const log = (await store.find(OFFICE, 'glitch_log', {}, { limit: 300 })).filter(x => (x.at || '') > since);
+      const owner = (await store.find(OFFICE, 'decisions', { approved: false, kind: 'content_post' }, { limit: 200 })).filter(d => d.feedback);
+      const count = {}; for (const x of log) for (const k of x.kinds || []) count[k] = (count[k] || 0) + 1;
+      for (const d of owner) for (const k of kindsOf([d.feedback])) count[k] = (count[k] || 0) + 2;     // the owner's word counts double
+      const fixes = GLITCH_KINDS.filter(g => (count[g.k] || 0) >= 2).sort((a, b) => count[b.k] - count[a.k]).map(g => g.fix);
+      GUARD = fixes.length ? `Must have: ${fixes.join('; ')}` : '';
+      ENGINE_GLITCH = {};
+      const checks = (await store.find(OFFICE, 'posts', { qa: { in: ['clean', 'flagged'] } }, { limit: 300 }));
+      const byEngine = {}; for (const x of log) if (x.engine) (byEngine[x.engine] = byEngine[x.engine] || []).push(1);
+      for (const p of checks) if (p.engine) (byEngine[p.engine] = byEngine[p.engine] || []).push(p.qa === 'clean' && !(p.qa_retries > 0) ? 0 : 1);
+      for (const [e, xs] of Object.entries(byEngine)) { const last = xs.slice(-10); ENGINE_GLITCH[e] = { n: last.length, rate: last.reduce((a, b) => a + b, 0) / last.length }; }
+    } catch { /* never blocks a render */ }
+    return { guard: GUARD, engines: ENGINE_GLITCH };
+  }
+  async function logGlitch(post, problems, source) {
+    await store.insert(OFFICE, 'glitch_log', { post_id: post.id, engine: post.engine || null, scene: L.str(post.scene, 200) || null, problems, kinds: kindsOf(problems), source, at: ctx.now() });
+  }
+
   async function queueForOwner(post, media_id, caption) {
     const qa = await visualCheck(post, media_id);
+    if (qa.checked && !qa.pass) await logGlitch(post, qa.problems, 'check');
     if (qa.checked && !qa.pass && !(post.qa_retries > 0)) {
       const avoid = `Avoid these glitches seen last time: ${qa.problems.join('; ')}`;
-      await store.update(OFFICE, 'posts', post.id, { status: 'queued_render', qa_retries: 1, qa_problems: qa.problems, jobs: [], premium_id: null, scene: L.str(`${post.scene || ''}. ${avoid}`, 600) });
+      await store.update(OFFICE, 'posts', post.id, { status: 'queued_render', qa_retries: 1, qa_problems: qa.problems, jobs: [], premium_id: null, scene: L.str(`${sceneOf(post)}. ${avoid}`, 600) });
       return null;
     }
     const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id, qa: qa.checked ? (qa.pass ? 'clean' : 'flagged') : 'unchecked', qa_problems: qa.problems || [] } });
@@ -530,7 +574,7 @@ module.exports = (r, ctx) => {
       const v = await speak(text, st.persona.voice);
       const audioName = await upload(w, v.buf, `donna_${post.id}_${i}${extOf(v.mime)}`, v.mime);
       const frames = Math.min(MAX_FRAMES, Math.floor(Math.max(1, Math.ceil(v.seconds)) * FPS / 4) * 4 + 1);
-      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. Natural talking-head video, vertical, realistic, hands relaxed, eye contact.`.slice(0, 2000), negative: NEG, width: W, height: H, frames, fps: FPS, seed, ref_image: ref, audio_file: audioName });
+      const g = fill(graph, { prompt: `${st.persona.look}. ${sceneOf(post)}. Natural talking-head video, vertical, realistic, hands relaxed, eye contact.`.slice(0, 2000), negative: NEG, width: W, height: H, frames, fps: FPS, seed, ref_image: ref, audio_file: audioName });
       const res = await fetchImpl(w.base + '/prompt', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: g, client_id: 'donna-' + post.id }) });
       if (!res.ok) throw new Error('worker refused the job ' + res.status + ' ' + (await res.text()).slice(0, 200));
       jobs.push({ prompt_id: (await res.json()).prompt_id, seconds: v.seconds, done: false });
@@ -545,7 +589,7 @@ module.exports = (r, ctx) => {
     const gestures = ['talking to camera, warm smile', 'leaning in slightly, explaining with her hands', 'nodding, confident expression', 'glancing at a laptop then back to camera', 'relaxed, friendly, slight head tilt', 'pointing gently toward the camera, upbeat'];
     const jobs = [];
     for (let i = 0; i < clips; i++) {
-      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. ${gestures[i % gestures.length]}. Vertical video, realistic, natural light, no phone in her hands.`.slice(0, 2000), negative: NEG, width: W, height: H, frames: I2V_FRAMES, fps: I2V_FPS, seed: 1000 + i, ref_image: ref });
+      const g = fill(graph, { prompt: `${st.persona.look}. ${sceneOf(post)}. ${gestures[i % gestures.length]}. Vertical video, realistic, natural light, no phone in her hands.`.slice(0, 2000), negative: NEG, width: W, height: H, frames: I2V_FRAMES, fps: I2V_FPS, seed: 1000 + i, ref_image: ref });
       const res = await fetchImpl(w.base + '/prompt', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: g, client_id: 'donna-' + post.id }) });
       if (!res.ok) throw new Error('worker refused the job ' + res.status + ' ' + (await res.text()).slice(0, 200));
       jobs.push({ prompt_id: (await res.json()).prompt_id, done: false });
@@ -951,7 +995,8 @@ module.exports = (r, ctx) => {
     try { out.dms = (await settings()).content.engage.on ? await dmReplies() : { skipped: 'off' }; } catch (err) { out.dms = { error: err.message }; }
     return out;
   }
+  r.get('/admin/studio/glitches', async () => ({ ...(await refreshGuard()), log: await store.find(OFFICE, 'glitch_log', {}, { limit: 100 }) }), 'admin');
   r.get('/admin/studio/engaged', async () => store.find(OFFICE, 'ig_engaged', {}, { limit: 200 }), 'admin');
 
-  return { createPosts, renderQueue, writePosts, chunks, settings, saveSettings: save, analyze, fetchMetrics, pickEngine, engage, dmReplies, tick };
+  return { refreshGuard, logGlitch, createPosts, renderQueue, writePosts, chunks, settings, saveSettings: save, analyze, fetchMetrics, pickEngine, engage, dmReplies, tick };
 };
