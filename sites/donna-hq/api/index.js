@@ -84,7 +84,17 @@ function createApi({ store, env = process.env, fetchImpl, adminCheck, clock } = 
       }
       const out = await match.rt.fn({ params, query: Object.fromEntries(u.searchParams), body, raw: raw || '', req, who, url: u, send });
       if (out === undefined) return;               // handler already responded
-      if (out && out.__raw) return send(out.status || 200, out.body, out.headers);
+      if (out && out.__raw) {
+        // Byte ranges (Dec 13 2026): iPhone Safari won't play a <video> unless the server answers Range requests with 206.
+        const rg = Buffer.isBuffer(out.body) && /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || '').trim());
+        if (rg && (rg[1] || rg[2])) {
+          const size = out.body.length;
+          let start = rg[1] ? +rg[1] : Math.max(0, size - +rg[2]), end = rg[1] && rg[2] ? Math.min(+rg[2], size - 1) : size - 1;
+          if (start >= size || start > end) return send(416, '', { 'content-range': `bytes */${size}` });
+          return send(206, out.body.subarray(start, end + 1), { ...out.headers, 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${size}` });
+        }
+        return send(out.status || 200, out.body, Buffer.isBuffer(out.body) ? { 'accept-ranges': 'bytes', ...out.headers } : out.headers);
+      }
       send(req.method === 'POST' && out && out.id && !out.ok ? 201 : 200, out);
     } catch (e) {
       const status = e.status || 500;

@@ -52,9 +52,18 @@ module.exports = (r, ctx) => {
     await store.insert(OFFICE, 'media', { id, mime, size: buf.length, label: L.str(label, 120), backend: sb ? 'supabase' : 'local' });
     return id;
   }
+  // A video plays as many small range requests: keep the last few files in memory instead of re-downloading 15 MB each time.
+  const mediaCache = new Map();
   async function getMedia(id) {
+    if (mediaCache.has(id)) { const v = mediaCache.get(id); mediaCache.delete(id); mediaCache.set(id, v); return v; }
     const m = await store.get(OFFICE, 'media', id); if (!m) return null;
-    if (m.backend === 'supabase') { const sb = SB(); if (!sb) return null; const res = await fetchImpl(`${sb.url}/storage/v1/object/donna-media/${id}`, { headers: { authorization: 'Bearer ' + sb.key, apikey: sb.key } }); if (!res.ok) return null; return { mime: m.mime, buf: Buffer.from(await res.arrayBuffer()) }; }
+    if (m.backend === 'supabase') {
+      const sb = SB(); if (!sb) return null;
+      const res = await fetchImpl(`${sb.url}/storage/v1/object/donna-media/${id}`, { headers: { authorization: 'Bearer ' + sb.key, apikey: sb.key } }); if (!res.ok) return null;
+      const v = { mime: m.mime, buf: Buffer.from(await res.arrayBuffer()) };
+      mediaCache.set(id, v); while (mediaCache.size > 4) mediaCache.delete(mediaCache.keys().next().value);
+      return v;
+    }
     const f = path.join(LOCAL, path.basename(id)); return fs.existsSync(f) ? { mime: m.mime, buf: fs.readFileSync(f) } : null;
   }
   function extOf(mime) { return { 'video/mp4': '.mp4', 'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[mime] || ''; }

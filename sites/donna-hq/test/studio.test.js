@@ -72,7 +72,7 @@ async function boot(env = {}, mode = 's2v') {
   await new Promise(r => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const call = async (m, p, b, auth = true) => { const r = await fetch(base + p, { method: m, headers: { ...(b ? { 'content-type': 'application/json' } : {}), ...(auth ? { authorization: 'Bearer ' + ADMIN } : {}) }, body: b ? JSON.stringify(b) : undefined }); const buf = Buffer.from(await r.arrayBuffer()); let j; try { j = JSON.parse(buf.toString()); } catch { j = buf; } return { status: r.status, body: j, type: r.headers.get('content-type') }; };
-  return { api, w, call, setNow: v => (now = v), close: () => new Promise(r => server.close(r)) };
+  return { api, w, call, base, setNow: v => (now = v), close: () => new Promise(r => server.close(r)) };
 }
 
 test('chunking keeps each piece short enough for one render', () => {
@@ -106,6 +106,16 @@ test('full content flow: image -> script -> render -> join -> approve -> posted 
     assert.ok(posts.every(p => p.status === 'waiting_approval' && p.media_id));
     const vid = await t.call('GET', '/admin/media/' + posts[0].media_id);
     assert.equal(vid.type, 'video/mp4'); assert.ok(vid.body.length > CHUNK.length, 'chunks were joined');
+    // iPhone playback: a Range request gets 206 with exactly those bytes
+    const base = t.base;
+    const rr = await fetch(base + '/admin/media/' + posts[0].media_id, { headers: { authorization: 'Bearer ' + ADMIN, range: 'bytes=0-1' } });
+    assert.equal(rr.status, 206); assert.equal(rr.headers.get('accept-ranges'), 'bytes');
+    assert.equal(rr.headers.get('content-range'), `bytes 0-1/${vid.body.length}`);
+    assert.deepEqual(Buffer.from(await rr.arrayBuffer()), vid.body.subarray(0, 2));
+    const tail = await fetch(base + '/admin/media/' + posts[0].media_id, { headers: { authorization: 'Bearer ' + ADMIN, range: 'bytes=-3' } });
+    assert.deepEqual(Buffer.from(await tail.arrayBuffer()), vid.body.subarray(vid.body.length - 3));
+    const bad = await fetch(base + '/admin/media/' + posts[0].media_id, { headers: { authorization: 'Bearer ' + ADMIN, range: `bytes=${vid.body.length + 5}-` } });
+    assert.equal(bad.status, 416);
     const [a] = (await t.call('GET', '/admin/office/approvals?status=pending')).body;
     assert.equal(a.kind, 'content_post'); assert.match(a.body, /#smallbusiness #ai/);
     // nothing connected -> waits, nothing posted
