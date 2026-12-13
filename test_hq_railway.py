@@ -129,6 +129,30 @@ class RailwayTests(unittest.TestCase):
         finally:
             R._review = None
 
+    def test_auto_sync_only_when_something_changed(self):
+        import os
+        upserts = lambda: len([c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]])
+        self.assertEqual(R.auto_sync(), "no railway token")
+        R.save_token("good")
+        self.assertEqual(R.auto_sync(), "synced")
+        n = upserts()
+        self.assertEqual(R.auto_sync(), "unchanged", "no restart of Donna when nothing changed")
+        self.assertEqual(upserts(), n)
+        old = os.environ.get("GROQ_API_KEY")
+        os.environ["GROQ_API_KEY"] = "gsk-new"
+        try:
+            self.assertEqual(R.auto_sync(), "synced", "a new key on Jarvis reaches Donna by itself")
+            v = [c for c in self.calls if c[0] == R.API and "variableCollectionUpsert" in c[2]["query"]][-1][2]["variables"]["input"]["variables"]
+            self.assertEqual(v["GROQ_API_KEY"], "gsk-new")
+        finally:
+            os.environ.pop("GROQ_API_KEY", None) if old is None else os.environ.__setitem__("GROQ_API_KEY", old)
+
+    def test_sync_job_switches_donna_to_in_chat_buttons(self):
+        from unittest import mock
+        with mock.patch.object(R, "auto_sync", return_value="unchanged"), mock.patch.object(R, "donna_api", return_value={"inline": True}) as api:
+            asyncio.run(R.auto_sync_job(None))
+        api.assert_called_once_with("POST", "/admin/office/telegram-buttons", {"inline": True})
+
     def test_railway_without_token_resyncs_when_vaulted(self):
         import hq_commands
         old = hq_commands._owner

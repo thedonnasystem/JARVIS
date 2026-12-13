@@ -195,7 +195,9 @@ class RouteInventory(unittest.TestCase):
                           # Jarvis core v2 (dormant): model providers (chat + /models health), the owner's channels (WhatsApp / emergency call), GitHub for self-edit
                           "hq_channels.py": 1, "hq_selfedit.py": 1,
                       # Donna Revenue Loop v1: READ-only pulls of the website form (api.netlify.com) and Donna's calls (api.retellai.com); host allowlist in hq_donna_revenue.HOSTS
-                      "hq_donna_revenue.py": 1})
+                      "hq_donna_revenue.py": 1,
+                      # Builder pipeline (Dec 13 2026): GitHub REST for /build pull requests and /merge (owner-triggered, machine-account token only)
+                      "hq_repo.py": 1})
         # hq_llm: the provider transport and the /models probe go through ONE no-redirect opener (a 3xx never carries the key to another origin)
         self.assertEqual(self.count(r"\bOPENER\.open\("), {"hq_llm.py": 2})
         # Jarvis hands v1 (dormant): every official platform API call goes through ONE no-redirect opener (tokens never follow a redirect)

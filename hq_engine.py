@@ -1286,10 +1286,10 @@ def _apply_plan(text: str, planner: str) -> int:
 
 
 def _parse_decision(text: str) -> dict | None:
-    m = re.search(r"\{.*\}", text, re.DOTALL)
-    if not m:
-        return None
+    m = re.search(r"\{.*\}", text or "", re.DOTALL)
     try:
+        if not m:
+            raise ValueError("no closed JSON object")   # Dec 13 2026: a reply cut at the length limit still names its action
         d = json.loads(m.group(0), strict=False)
     except ValueError:
         # Models often put raw newlines or quotes inside the message. Pull the fields out directly.
@@ -1297,7 +1297,7 @@ def _parse_decision(text: str) -> dict | None:
         if not a:
             return None
         k = re.search(r'"kind"\s*:\s*"(\w+)"', text)
-        msg = re.search(r'"message"\s*:\s*"(.*)"\s*\}?\s*$', text.strip().rstrip("`").strip(), re.DOTALL)
+        msg = re.search(r'"message"\s*:\s*"(.*?)(?:"\s*\}?\s*$|\s*\[TRUNCATED|$)', text.strip().rstrip("`").strip(), re.DOTALL)
         d = {"action": a.group(1), "kind": k.group(1) if k else "proposal", "message": (msg.group(1) if msg else "")}
     if not isinstance(d, dict) or d.get("action") not in ("close", "send_to_owner"):
         return None
