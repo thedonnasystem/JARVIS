@@ -68,5 +68,15 @@ class ChatRouting(unittest.TestCase):
         self.assertEqual(t, "You: fix the site\n\nJarvis: On it, sir.")
 
 
+    def test_triage_reply_cut_at_length_limit_still_parses(self):
+        import hq_engine as E
+        d = E._parse_decision('{"action": "close", "kind": "brief", "message": "Closed: no standing decision covers verifying Windsor\n\n[TRUNCATED: hit the length limit]')
+        self.assertEqual((d["action"], d["kind"]), ("close", "brief"))
+        self.assertTrue(d["message"].startswith("Closed: no standing decision"))
+        self.assertNotIn("TRUNCATED", d["message"])
+        self.assertIsNone(E._parse_decision("\n\n[TRUNCATED: hit the length limit]"))
+        self.assertEqual(E._parse_decision('{"action": "send_to_owner", "kind": "money", "message": "ok"}')["action"], "send_to_owner")
+
+
 if __name__ == "__main__":
     unittest.main()
