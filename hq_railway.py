@@ -132,9 +132,8 @@ def donna_table_ready() -> bool:
         return False
 
 
-def bootstrap() -> list[str]:
-    """Donna's own internal keys: generated here, kept in the vault, set on donna-hq. Never shown to anyone.
-    Also copies what Jarvis already has (Telegram, Claude, email, and the database once Donna's table exists)."""
+def _donna_values() -> tuple[dict, list[str]]:
+    """Everything Jarvis sets on donna-hq: her generated internal keys plus what Jarvis already has."""
     values, made = {}, []
     for name in GENERATED:
         v = _secret("donna-hq/" + name)
@@ -151,8 +150,52 @@ def bootstrap() -> list[str]:
     if donna_table_ready():
         for name, src in DB_COPY.items():
             values[name] = os.environ[src]
+    return values, made
+
+
+def bootstrap() -> list[str]:
+    """Donna's own internal keys: generated here, kept in the vault, set on donna-hq. Never shown to anyone.
+    Also copies what Jarvis already has (Telegram, Claude, free models, email, and the database once Donna's table exists)."""
+    values, made = _donna_values()
     set_vars("donna-hq", values)
+    _store_fp(values)
     return made
+
+
+def _fp(values: dict) -> str:
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def _store_fp(values: dict) -> None:
+    try:
+        store("donna-hq/_SYNC_FP", _fp(values), "fingerprint of the keys last synced to Donna (not a secret)")
+    except Exception:
+        pass
+
+
+def auto_sync() -> str:
+    """Owner (Dec 13 2026): Jarvis copies new or changed keys to Donna by himself, so /railway is never needed again.
+    Only when something changed (fingerprint), so Donna's server is not restarted for nothing. Needs the Railway token in the vault."""
+    if not _secret(TOKEN_NAME):
+        return "no railway token"
+    values, made = _donna_values()
+    if not made and _secret("donna-hq/_SYNC_FP") == _fp(values):
+        return "unchanged"
+    set_vars("donna-hq", values)
+    _store_fp(values)
+    return "synced"
+
+
+async def auto_sync_job(context) -> None:
+    import asyncio
+    try:
+        r = await asyncio.to_thread(auto_sync)
+        if r == "synced":
+            logger.info("Donna keys auto-synced")
+    except Exception as e:
+        logger.warning("Donna key auto-sync failed: %s", e if isinstance(e, RailwayError) else type(e).__name__)
 
 
 def set_key(name: str, value: str) -> str:
@@ -360,3 +403,4 @@ def register(app, CommandHandler) -> None:
         app.add_handler(CommandHandler(name, fn))
     if getattr(app, "job_queue", None):
         app.job_queue.run_repeating(daily_report_job, interval=1800, first=600, name="donna-daily-report")
+        app.job_queue.run_repeating(auto_sync_job, interval=6 * 3600, first=180, name="donna-key-sync")

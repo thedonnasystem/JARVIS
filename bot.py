@@ -45,6 +45,7 @@ import hq_meter
 import hq_llm
 import hq_open_brain
 import hq_web
+import hq_waterfall
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.ext import (
@@ -2169,6 +2170,17 @@ async def dispatch_tool_call(
 NON_OWNER_REPLY = "This is a private assistant."
 
 
+HARD_CHAT_MODEL = os.environ.get("JARVIS_HARD_CHAT_MODEL") or os.environ.get("HQ_MODEL_STANDARD") or "claude-sonnet-5-5"
+_HARD_WORDS = re.compile(r"\b(build|fix|debug|code|deploy|refactor|plan|strategy|strategi[sz]e|audit|analy[sz]e|design|architect|spec|"
+                         r"proposal|business plan|pricing|negotiat|contract|why (is|isn't|doesn't|did)|what's wrong|figure out|compare)\b", re.I)
+
+
+def _hard_ask(text: str) -> bool:
+    """A request that needs real reasoning (Sonnet) rather than a quick answer (free models)."""
+    t = text or ""
+    return len(t) > 600 or bool(_HARD_WORDS.search(t))
+
+
 async def jarvis_reply(chat_id: int, user_text: str, context, typing: bool = True) -> str:
     """One owner turn with Jarvis: same brain, tools, memory and history for Telegram and the web app.
     Returns the reply text. Only call this for the owner."""
@@ -2197,17 +2209,21 @@ async def jarvis_reply(chat_id: int, user_text: str, context, typing: bool = Tru
 
     MAX_TOOL_ROUNDS = 5  # a confused model can't loop forever
 
+    # Owner (Dec 13 2026): free models first; a hard ask (build, fix, plan, strategy, long brief) goes to Sonnet.
+    hard = _hard_ask(user_text)
+    chat_model = HARD_CHAT_MODEL if hard else CLAUDE_MODEL
+
     def _call(purpose: str, msgs: list):
-        return hq_meter.metered_create(anthropic_client, purpose, model=CLAUDE_MODEL, max_tokens=2048,
+        return hq_meter.metered_create(anthropic_client, purpose, model=chat_model, max_tokens=2048 if not hard else 4096,
                                        system=SYSTEM_PROMPT, messages=msgs, **kwargs)
 
     # Credential values that pass through store_credential/get_credential are scrubbed before the turn
     # is saved to history, so a fetched secret never sits in plaintext in the messages table.
     redact_values: list[str] = []
-    if hq_open_brain.enabled():
+    if hq_open_brain.enabled() and not hard:
         reply_text = await _open_brain_turn(history, user_text, tools, context, chat_id, redact_values, _typing, MAX_TOOL_ROUNDS)
         if reply_text is None:
-            return _OPEN_BRAIN_LAST_ERROR.get(chat_id, hq_llm.OFFLINE_REPLY)    # failed turn is not saved
+            return _OPEN_BRAIN_LAST_ERROR.get(chat_id, hq_llm.OFFLINE_REPLY)    # failed turn is not saved; never a silent switch to paid
         return _persist_turn(chat_id, user_text, reply_text, redact_values)
     try:
         response = await asyncio.to_thread(_call, "owner chat", messages)
@@ -2341,8 +2357,39 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await hq_core.reply_to(update.message, reply_text)      # addressed once, then split (R1)
 
 
+def history_text(chat_id: int, limit: int = 50) -> str:
+    """The owner's last messages with Jarvis as plain text (Dec 13 2026: so he, or Claude with his file, can see what was asked)."""
+    rows = load_history(chat_id)[-limit:]
+    out = []
+    for m in rows:
+        c = m.get("content")
+        if not isinstance(c, str):
+            continue                     # tool rounds are not part of the readable conversation
+        out.append(("You" if m.get("role") == "user" else "Jarvis") + ": " + c.strip())
+    return "\n\n".join(out) or "No saved messages yet."
+
+
+async def history_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_owner(update.effective_user.id):
+        return
+    import io
+    text = history_text(update.effective_chat.id)
+    f = io.BytesIO(text.encode("utf-8"))
+    f.name = "jarvis-chat-history.txt"
+    await context.bot.send_document(chat_id=update.effective_chat.id, document=f,
+                                    caption="Your last messages with me. Forward this file to Claude if you want it reviewed.")
+
+
 def _is_owner(user_id: int) -> bool:
-    return bool(JARVIS_OWNER_ID) and str(user_id) == str(JARVIS_OWNER_ID)
+    ok = bool(JARVIS_OWNER_ID) and str(user_id) == str(JARVIS_OWNER_ID)
+    if ok:
+        # Dec 13 2026: any message from the owner counts as him being around (only slash commands did, so plain chat
+        # left Jarvis in coast mode while the owner was talking to him). Throttled and never raises.
+        try:
+            hq_waterfall.touch()
+        except Exception:
+            pass
+    return ok
 
 
 async def build(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2705,6 +2752,7 @@ def main() -> None:
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(CommandHandler("build", build))
     app.add_handler(CommandHandler("cancelbuild", cancel_build))
+    app.add_handler(CommandHandler("history", history_cmd))
     app.add_handler(CommandHandler("connectcalendar", connect_calendar))
     if hq.hq_enabled():
         hq_commands.register(app, CommandHandler, CallbackQueryHandler)
