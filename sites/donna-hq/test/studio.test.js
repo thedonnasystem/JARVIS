@@ -364,10 +364,15 @@ test('Instagram bot: every commenter gets one DM (keyword ones a public reply to
     const inbox = await st.find('donna', 'office_inbox', {});
     assert.ok(inbox.some(x => /Instagram lead: @joes_hvac/.test(x.title)) && inbox.some(x => /Instagram DM from @sara/.test(x.title)));
     assert.deepEqual(await t.api.ctx.mod.studio.dmReplies(), { leads: 0 }, 'each message answered once');
-    await st.insert('donna', 'approvals', { kind: 'content_post', status: 'approved_waiting', meta: { post_id: p.id } });
+    const good = await st.insert('donna', 'approvals', { kind: 'content_post', status: 'approved_waiting', meta: { post_id: p.id } });
+    const p2 = await st.insert('donna', 'posts', { hook: 'Myth: AI runs it all', script: 'Myth...', status: 'waiting_approval' });
+    await st.insert('donna', 'approvals', { kind: 'content_post', status: 'approved', rating: 6, meta: { post_id: p2.id } });
+    await t.call('POST', `/admin/office/approvals/${good.id}/rate`, { rating: 9 });
+    assert.equal((await t.call('POST', `/admin/office/approvals/${good.id}/rate`, { rating: 11 })).status, 400);
     await t.call('POST', '/admin/studio/posts', { count: 1 });
     const writer = JSON.parse(t.w.calls.filter(c => c.url.includes('anthropic')).pop().opt.body).system;
-    assert.match(writer, /APPROVED these[\s\S]*Who answers at 7pm/);
+    assert.match(writer, /rated these 8\/10 or more[\s\S]*\(9\/10\) "Who answers at 7pm/);
+    assert.match(writer, /below 8\/10: acceptable, not good enough. Beat them[\s\S]*Myth: AI runs it all/);
     assert.match(writer, /comment "DONNA"/);
   } finally { await t.close(); }
 });
@@ -410,6 +415,11 @@ test('best video maker: ranked by the owner\'s approvals, then glitches, engagem
     assert.equal(b.engines[1].glitch_rate, 1); assert.equal(b.engines[0].cost_per_video_cents, 60);
     assert.match(b.verdict, /^Stick with HeyGen/);
     const rep = (await t.call('GET', '/admin/office/report')).body.text;
-    assert.match(rep, /Best video maker: Stick with HeyGen/); assert.match(rep, /• OmniHuman[^\n]*approved 1\/3/);
+    assert.match(rep, /Best video maker: Stick with HeyGen/);
+    for (const a of await st.find('donna', 'approvals', {})) {   // his 1-10 rating outranks a bare approval
+      const p = await st.get('donna', 'posts', a.meta.post_id); if (p && a.status !== 'rejected') await st.update('donna', 'approvals', a.id, { rating: p.engine === 'omnihuman' ? 9 : 6 });
+    }
+    const b2 = await S.engineBoard();
+    assert.equal(b2.engines[0].engine, 'omnihuman'); assert.equal(b2.engines[0].rating, 9); assert.match(rep, /• OmniHuman[^\n]*approved 1\/3/);
   } finally { await t.close(); }
 });

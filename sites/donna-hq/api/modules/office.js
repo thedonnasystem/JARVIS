@@ -184,7 +184,17 @@ module.exports = (r, ctx) => {
   async function fail(a, error, status = 'failed') { await store.update(OFFICE, 'approvals', a.id, { status, error }); return { ok: false, error }; }
 
   // Owner decision. Edits and rejections become lessons in the brain.
-  async function decide(id, { approve, subject, body, feedback }) {
+  // A 1-10 rating (Dec 13 2026, owner: "those videos I approved are all 6/10"): approving is not the same as loving it.
+  async function rate(id, rating) {
+    const n = Math.round(Number(rating)); if (!(n >= 1 && n <= 10)) throw L.bad('rating is 1 to 10');
+    const a = await store.get(OFFICE, 'approvals', id); if (!a) throw L.notFound('nothing with that id');
+    await store.update(OFFICE, 'approvals', a.id, { rating: n });
+    if (n >= 8) await remember('lesson', `Owner rated a ${KINDS[a.kind] || a.kind} ${n}/10 ("${L.str(a.subject, 120)}"): this is the standard to match.`, { topic: a.kind, source: 'owner_rating' });
+    return store.get(OFFICE, 'approvals', a.id);
+  }
+  ctx.officeRate = rate;
+  async function decide(id, { approve, subject, body, feedback, rating }) {
+    if (rating != null && rating !== '') await rate(id, rating);
     const a = await store.get(OFFICE, 'approvals', id); if (!a) throw L.notFound('nothing to approve with that id');
     if (!['pending', 'approved_waiting', 'failed'].includes(a.status)) throw L.bad('already ' + a.status);
     const edited = !!((body && body.trim() !== a.body.trim()) || (subject && subject.trim() !== a.subject.trim()));
@@ -531,6 +541,7 @@ module.exports = (r, ctx) => {
   }, 'admin');
   r.get('/admin/office/approvals', async ({ query }) => store.find(OFFICE, 'approvals', query.status ? { status: { in: String(query.status).split(',') } } : {}, { limit: 200 }), 'admin');
   r.post('/admin/office/approvals/:id/decide', async ({ params, body }) => decide(params.id, body), 'admin');
+  r.post('/admin/office/approvals/:id/rate', async ({ params, body }) => rate(params.id, body.rating), 'admin');
   r.get('/admin/office/inbox', async () => store.find(OFFICE, 'office_inbox', { status: 'open' }, { limit: 200 }), 'admin');
   r.patch('/admin/office/inbox/:id', async ({ params, body }) => { const x = await store.update(OFFICE, 'office_inbox', params.id, { status: body.status === 'open' ? 'open' : 'done' }); if (!x) throw L.notFound(); return x; }, 'admin');
   r.get('/admin/office/brain', async ({ query }) => store.find(OFFICE, 'brain', query.all ? {} : { archived: false }, { limit: 1000 }), 'admin');

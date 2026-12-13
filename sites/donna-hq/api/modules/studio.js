@@ -540,10 +540,13 @@ module.exports = (r, ctx) => {
 
   // The owner's approved videos are the style to follow (Dec 13 2026: "take the good stuff I approve").
   async function liked(n = 5) {
-    const ok = (await store.find(OFFICE, 'approvals', { kind: 'content_post', status: { in: ['approved', 'approved_waiting', 'sent', 'auto_sent'] } }, { limit: 50 })).slice(0, n);
-    const lines = [];
-    for (const a of ok) { const p = a.meta && a.meta.post_id ? await store.get(OFFICE, 'posts', a.meta.post_id) : null; if (p && p.script) lines.push(`- "${L.str(p.hook, 100)}": ${L.str(p.script, 300)}`); }
-    return lines.length ? `\nThe owner APPROVED these. Match their style and quality (new ideas, same feel):\n${lines.join('\n')}` : '';
+    const ok = (await store.find(OFFICE, 'approvals', { kind: 'content_post', status: { in: ['approved', 'approved_waiting', 'sent', 'auto_sent'] } }, { limit: 100 }));
+    const line = async a => { const p = a.meta && a.meta.post_id ? await store.get(OFFICE, 'posts', a.meta.post_id) : null; return p && p.script ? `- (${a.rating ? a.rating + '/10' : 'approved'}) "${L.str(p.hook, 100)}": ${L.str(p.script, 300)}` : null; };
+    // Only videos he rated 8+ are the style to copy; ones he merely approved (his first batch: 6/10) are the floor to beat.
+    const best = (await Promise.all(ok.filter(a => (a.rating || 0) >= 8).slice(0, n).map(line))).filter(Boolean);
+    const floor = (await Promise.all(ok.filter(a => a.rating && a.rating < 8).slice(0, 3).map(line))).filter(Boolean);
+    return (best.length ? `\nThe owner rated these 8/10 or more. Match their style and quality (new ideas, same feel):\n${best.join('\n')}` : '')
+      + (floor.length ? `\nThe owner rated these below 8/10: acceptable, not good enough. Beat them (more natural, sharper hook, no glitches):\n${floor.join('\n')}` : '');
   }
 
   async function failPost(post, error) {
@@ -1000,13 +1003,14 @@ module.exports = (r, ctx) => {
   // posted, engagement. Ranked by his approval rate first (his taste is the judge), then fewer glitches, more engagement, lower cost.
   async function engineBoard() {
     const posts = (await store.find(OFFICE, 'posts', {}, { limit: 1000 })).filter(p => p.engine);
-    const appr = new Map((await store.find(OFFICE, 'approvals', { kind: 'content_post' }, { limit: 2000 })).filter(a => a.meta && a.meta.post_id).map(a => [a.meta.post_id, a.status]));
+    const apprs = (await store.find(OFFICE, 'approvals', { kind: 'content_post' }, { limit: 2000 })).filter(a => a.meta && a.meta.post_id);
+    const appr = new Map(apprs.map(a => [a.meta.post_id, a.status])); const rated = new Map(apprs.filter(a => a.rating).map(a => [a.meta.post_id, a.rating]));
     const metrics = {}; for (const m of await store.find(OFFICE, 'post_metrics', {}, { limit: 5000 })) if (!metrics[m.post_id] || (m.age_h || 0) > (metrics[m.post_id].age_h || 0)) metrics[m.post_id] = m;
     const OK = ['approved', 'approved_waiting', 'sent', 'auto_sent'];
     const rows = {};
     for (const p of posts) {
-      const r = rows[p.engine] = rows[p.engine] || { engine: p.engine, label: (ENGINES[p.engine] || {}).label || p.engine, made: 0, failed: 0, approved: 0, rejected: 0, checked: 0, glitchy: 0, cost: [], score: [] };
-      if (p.media_id) r.made++; if (p.status === 'failed') r.failed++;
+      const r = rows[p.engine] = rows[p.engine] || { engine: p.engine, label: (ENGINES[p.engine] || {}).label || p.engine, made: 0, failed: 0, approved: 0, rejected: 0, checked: 0, glitchy: 0, cost: [], score: [], ratings: [] };
+      if (p.media_id) r.made++; if (p.status === 'failed') r.failed++; if (rated.has(p.id)) r.ratings.push(rated.get(p.id));
       const a = appr.get(p.id); if (OK.includes(a)) r.approved++; else if (a === 'rejected') r.rejected++;
       if (p.qa === 'clean' || p.qa === 'flagged') { r.checked++; if (p.qa === 'flagged' || p.qa_retries > 0) r.glitchy++; }
       if (p.est_cost_cents) r.cost.push(p.est_cost_cents); if (metrics[p.id] && metrics[p.id].score != null) r.score.push(metrics[p.id].score);
@@ -1014,10 +1018,10 @@ module.exports = (r, ctx) => {
     const avg = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
     const list = Object.values(rows).map(r => ({ engine: r.engine, label: r.label, made: r.made, failed: r.failed, approved: r.approved, rejected: r.rejected,
       approval_rate: r.approved + r.rejected ? +(r.approved / (r.approved + r.rejected)).toFixed(2) : null, glitch_rate: r.checked ? +(r.glitchy / r.checked).toFixed(2) : null,
-      cost_per_video_cents: avg(r.cost) == null ? null : Math.round(avg(r.cost)), engagement: avg(r.score) == null ? null : Math.round(avg(r.score)) }));
+      cost_per_video_cents: avg(r.cost) == null ? null : Math.round(avg(r.cost)), rating: avg(r.ratings) == null ? null : +avg(r.ratings).toFixed(1), engagement: avg(r.score) == null ? null : Math.round(avg(r.score)) }));
     const desc = k => (a, b) => (b[k] == null ? -1 : b[k]) - (a[k] == null ? -1 : a[k]);
     const asc = k => (a, b) => (a[k] == null ? 1e9 : a[k]) - (b[k] == null ? 1e9 : b[k]);
-    const order = [desc('approval_rate'), asc('glitch_rate'), desc('engagement'), asc('cost_per_video_cents'), desc('made')];
+    const order = [desc('rating'), desc('approval_rate'), asc('glitch_rate'), desc('engagement'), asc('cost_per_video_cents'), desc('made')];
     list.sort((a, b) => { for (const f of order) { const d = f(a, b); if (d) return d; } return 0; });
     const decided = list.reduce((s, x) => s + x.approved + x.rejected, 0);
     const best = list.find(x => x.approval_rate != null);
@@ -1028,7 +1032,7 @@ module.exports = (r, ctx) => {
   async function engineLines() {
     const b = await engineBoard(); if (!b.engines.length) return [];
     const pct = x => (x == null ? '–' : Math.round(x * 100) + '%');
-    return ['', 'Best video maker: ' + b.verdict, ...b.engines.map(e => `• ${e.label}: ${e.made} made, approved ${e.approved}/${e.approved + e.rejected} (${pct(e.approval_rate)}), glitches ${pct(e.glitch_rate)}${e.cost_per_video_cents ? `, $${(e.cost_per_video_cents / 100).toFixed(2)}/video` : ''}${e.engagement != null ? `, engagement ${e.engagement}` : ''}`)];
+    return ['', 'Best video maker: ' + b.verdict, ...b.engines.map(e => `• ${e.label}: ${e.made} made, ${e.rating != null ? `rated ${e.rating}/10, ` : ''}approved ${e.approved}/${e.approved + e.rejected} (${pct(e.approval_rate)}), glitches ${pct(e.glitch_rate)}${e.cost_per_video_cents ? `, $${(e.cost_per_video_cents / 100).toFixed(2)}/video` : ''}${e.engagement != null ? `, engagement ${e.engagement}` : ''}`)];
   }
   r.get('/admin/studio/engine-board', async () => engineBoard(), 'admin');
   r.get('/admin/studio/glitches', async () => ({ ...(await refreshGuard()), log: await store.find(OFFICE, 'glitch_log', {}, { limit: 100 }) }), 'admin');
