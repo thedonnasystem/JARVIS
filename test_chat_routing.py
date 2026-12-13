@@ -110,6 +110,33 @@ class ChatRouting(unittest.TestCase):
             asyncio.run(b.donna_decide_callback(upd, ctx))
             api.assert_not_called()
 
+    def test_approve_asks_for_a_rating_and_it_reaches_donna(self):
+        b = self.bot
+        q = mock.MagicMock(data="dn:y:ap_R1")
+        q.from_user.id = 1
+        q.message.chat_id = 1
+        q.answer = mock.AsyncMock()
+        q.edit_message_reply_markup = mock.AsyncMock()
+        q.edit_message_text = mock.AsyncMock()
+        upd = mock.MagicMock(callback_query=q)
+        import hq_railway
+        with mock.patch.object(b, "JARVIS_OWNER_ID", "1"), mock.patch.object(b.hq_waterfall, "touch"), \
+                mock.patch.object(hq_railway, "donna_api", return_value={"status": "approved_waiting", "kind": "content_post"}) as api, \
+                mock.patch.object(b.hq_core, "send_to", new=mock.AsyncMock()) as send:
+            asyncio.run(b.donna_decide_callback(upd, mock.MagicMock()))
+            self.assertIn("1 to 10", send.call_args.args[2])
+            codes = [x.callback_data for r in send.call_args.kwargs["reply_markup"].inline_keyboard for x in r]
+            self.assertEqual(codes[0], "rt:1:ap_R1"); self.assertEqual(codes[-1], "rt:10:ap_R1")
+            api.reset_mock()
+            q.data = "rt:6:ap_R1"
+            asyncio.run(b.rating_callback(upd, mock.MagicMock()))
+            api.assert_called_once_with("POST", "/admin/office/approvals/ap_R1/rate", {"rating": 6})
+            self.assertIn("6/10", q.edit_message_text.call_args.args[0])
+            api.reset_mock()
+            q.data = "rt:11:ap_R1"
+            asyncio.run(b.rating_callback(upd, mock.MagicMock()))
+            api.assert_not_called()
+
     def test_reject_asks_why_and_the_reason_reaches_donna(self):
         b = self.bot
         q = mock.MagicMock(data="dn:n:ap_X1")
