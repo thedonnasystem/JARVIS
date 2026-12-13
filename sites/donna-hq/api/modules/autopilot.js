@@ -83,7 +83,8 @@ module.exports = (r, ctx) => {
     const pending = (await store.find(OFFICE, 'approvals', { status: 'pending' }, { limit: 300 })).filter(a => !a.tg_sent);
     let videos = 0, emails = 0;
     for (const a of pending.filter(a => a.kind === 'content_post' && a.meta && a.meta.media_id).slice(0, 5)) {
-      const text = L.str(`Donna: video waiting for your OK (tap below, or HQ > Content)\n\n${a.subject || ''}\n\n${a.body || ''}`, 1000);
+      const flag = a.meta.qa === 'flagged' ? `\n⚠️ My check still found: ${(a.meta.qa_problems || []).join('; ')}` : '';
+      const text = L.str(`Donna: video waiting for your OK (tap below, or HQ > Content)${flag}\n\n${a.subject || ''}\n\n${a.body || ''}`, 1000);
       let res = ctx.media ? await tgCall('sendVideo', { video: ctx.media.publicUrl(a.meta.media_id, 7 * 86400), caption: text, supports_streaming: true, reply_markup: decideButtons(a.id) }) : { ok: false };
       if (!res.ok) res = await tgCall('sendMessage', { text: `${text}\n\nWatch it in HQ > Content.`, reply_markup: decideButtons(a.id), disable_web_page_preview: true });
       if (!res.ok) break;
@@ -351,7 +352,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
   };
 
   // ---- backup ------------------------------------------------------------------------------------------------------
-  const BACKUP = { [OFFICE]: ['settings', 'contacts', 'approvals', 'decisions', 'brain', 'office_settings', 'office_state', 'office_inbox', 'office_chat', 'briefs', 'messages', 'suppressions', 'posts', 'post_metrics', 'content_insights', 'studio_settings', 'inbound_emails', 'office_bookings'], [S.SYSTEM]: ['businesses', 'invoices', 'plans'] };
+  const BACKUP = { [OFFICE]: ['settings', 'contacts', 'approvals', 'decisions', 'brain', 'office_settings', 'office_state', 'office_inbox', 'office_chat', 'briefs', 'messages', 'suppressions', 'posts', 'post_metrics', 'content_insights', 'studio_settings', 'inbound_emails', 'office_bookings', 'ig_engaged', 'ig_dm_handled'], [S.SYSTEM]: ['businesses', 'invoices', 'plans'] };
   async function backup() {
     const data = {}, counts = {};
     for (const [t, cols] of Object.entries(BACKUP)) for (const c of cols) { const rows = await store.find(t, c, {}, { limit: 50000 }); data[`${t}/${c}`] = rows; counts[`${t}/${c}`] = rows.length; }

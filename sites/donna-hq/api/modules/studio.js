@@ -24,7 +24,9 @@ module.exports = (r, ctx) => {
   const NEG = 'low quality, blurry, distorted face, extra fingers, deformed hands, static, subtitles, watermark';
   const PLATFORMS = ['instagram', 'facebook', 'youtube', 'tiktok'];
   const DEF = {
-    content: { renderer: 'auto', engine: 'hero_veo', monthly_cents: 25000, mix: [{ engine: 'heygen', per_day: 2 }, { engine: 'hero_veo', every_days: 2 }], warmup_until: null, premium_daily_cents: 0, posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15 },
+    content: { renderer: 'auto', engine: 'hero_veo', monthly_cents: 25000, mix: [{ engine: 'heygen', per_day: 2 }, { engine: 'hero_veo', every_days: 2 }], warmup_until: null, premium_daily_cents: 0, posts_per_day: 2, platforms: PLATFORMS, pillars: ['missed calls cost you money', 'behind the scenes of an AI front desk', 'quick AI tips for local business owners', 'myth-busting AI', 'day in the life of Donna'], tone: 'confident, warm, a little playful, plain English', seconds: 15,
+      // Owner (Dec 13 2026): every video asks viewers to comment a keyword; Donna DMs everyone who comments (Instagram only allows a reply to a comment, so only people who interacted).
+      engage: { on: true, keyword: 'DONNA', promise: 'your free missed-call leak check', daily_dms: 40, public_reply: 'Sent you a DM 📩' } },
     persona: { name: 'Donna', look: 'a woman with long burgundy hair, glasses, a black blazer with gold trim, in a modern office, natural light, looking at the camera, speaking', image_media_id: null, voice: { provider: 'kokoro', voice_id: 'af_heart' } },
   };
   const fetchImpl = (...a) => ctx.integrations.fetch(...a);
@@ -141,7 +143,7 @@ module.exports = (r, ctx) => {
     const recent = recentPosts.map(x => `- ${x.hook}`).join('\n');
     const recentScenes = recentPosts.map(x => x.scene).filter(Boolean).slice(0, 15).map(s => `- ${s}`).join('\n');
     const res = await ctx.officeThink('creator',
-      `You are ${p.name}, the AI front desk of Donna.AI, and you make short vertical videos of yourself talking to camera for local business owners (UGC style: natural, direct, scroll-stopping first line). Tone: ${c.tone}.${p.character ? `\nWho you are (every script, idea and scene must match this exact vibe, in your own voice): ${p.character}` : ''}\nRules: speak as an AI (never pretend to be a human employee), no fake stats, no fake testimonials, no made-up client names, no prices unless they are in memory, one idea per video, end with a soft call to action (e.g. "follow for more" or "link in bio").\nMemory (follow it):\n${await ctx.officeRecall('content video post ' + c.pillars.join(' '), 25)}`,
+      `You are ${p.name}, the AI front desk of Donna.AI, and you make short vertical videos of yourself talking to camera for local business owners (UGC style: natural, direct, scroll-stopping first line). Tone: ${c.tone}.${p.character ? `\nWho you are (every script, idea and scene must match this exact vibe, in your own voice): ${p.character}` : ''}\nRules: speak as an AI (never pretend to be a human employee), no fake stats, no fake testimonials, no made-up client names, no prices unless they are in memory, one idea per video, end with a soft call to action (e.g. "follow for more" or "link in bio").\nMemory (follow it):\n${await ctx.officeRecall('content video post ' + c.pillars.join(' '), 25)}${ctx.officeRejections ? await ctx.officeRejections(['content_post']) : ''}${await liked()}${c.engage && c.engage.on ? `\nEvery script ends with this engagement call, in your own words: viewers comment "${c.engage.keyword}" and you send them ${c.engage.promise}. Use exactly the word ${c.engage.keyword}. Never promise anything else.` : ''}`,
       `Write ${n} video${n > 1 ? 's' : ''}${idea ? ` about: ${idea}` : ` across these pillars: ${c.pillars.join('; ')}`}. Each script is ${Math.round(c.seconds * 2.4)}-${Math.round(c.seconds * 2.8)} words (about ${c.seconds} seconds spoken), short sentences.\nAvoid repeating these recent hooks:\n${recent || 'none'}\nEvery video needs a NEW scene for her (a different place or setting each time, believable for her character filming herself on her phone; keep her signature look: burgundy hair, glasses, black blazer). Don't reuse these recent scenes:\n${recentScenes || 'none'}\nVary the hook style across videos (question, bold claim, mini story, myth-bust, how-to) so we learn what works.\nReturn ONLY JSON: [{"pillar":"","hook_type":"question|bold_claim|story|myth|how_to","hook":"first line, max 10 words","script":"full spoken words including the hook","caption":"post caption, 1-3 short lines","hashtags":["5-8 tags without #"],"scene":"the new scene: place, outfit, lighting, what she's doing (one sentence)"}]`, 2500);
     if (!res.ok) return { error: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error };
     const raw = res.text.match(/\[[\s\S]*\]/); let list = []; try { list = JSON.parse(raw ? raw[0] : '[]'); } catch { list = []; }
@@ -204,8 +206,7 @@ module.exports = (r, ctx) => {
         const fmt = {}; const media_id = await putMedia(await vertical(Buffer.from(await vr.arrayBuffer()), fmt), 'video/mp4', 'post ' + post.id);
         await store.update(OFFICE, 'posts', post.id, { status: 'ready', media_id, format: fmt.format || null, rendered_at: ctx.now() });
         const caption = `${post.caption}\n\n${(post.hashtags || []).map(x => '#' + x).join(' ')}`.trim();
-        const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
-        await store.update(OFFICE, 'posts', post.id, { approval_id: a.id, status: a.status === 'auto_sent' ? 'published' : 'waiting_approval' });
+        await queueForOwner(post, media_id, caption);
         finished++;
       } catch (e) { await failPost(post, e.message); }
     }
@@ -220,7 +221,7 @@ module.exports = (r, ctx) => {
         const b = await j(await fetchImpl(`${HG}/v3/videos`, { method: 'POST', headers: h, body: JSON.stringify({
           type: 'image', title: post.hook, image: { type: 'base64', media_type: img.mime, data: img.buf.toString('base64') }, audio_url: publicUrl(voice_media_id, 24 * 3600),
           aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium',
-          motion_prompt: `Natural UGC selfie-style delivery to camera${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, light hand gestures.`.slice(0, 500) }) }));
+          motion_prompt: `Natural UGC-style delivery to camera (no phone in her hands)${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, hands relaxed and mostly below frame.`.slice(0, 500) }) }));
         const id = (b.data && b.data.video_id) || b.video_id; if (!id) throw new Error('HeyGen gave no video id');
         const cost = Math.round(Math.max(v.seconds, 5) / 60 * hgCentsPerMin());
         await store.insert(OFFICE, 'office_runs', { agent: 'premium_video', day: ctx.now().slice(0, 10), cost_cents: cost, status: 'ok', summary: 'HeyGen ' + id });
@@ -274,7 +275,7 @@ module.exports = (r, ctx) => {
     const refs = []; for (const id of base.slice(0, 6)) { const m = await getMedia(id); if (m) refs.push(`data:${m.mime};base64,${m.buf.toString('base64')}`); }
     const b = await j(await fetchImpl(ARK, { method: 'POST', headers: { authorization: 'Bearer ' + a.key, 'content-type': 'application/json' }, body: JSON.stringify({
       model: a.model, image: refs, size: '1600x2848', response_format: 'b64_json', watermark: false,
-      prompt: `The exact same woman as in the reference photos (same face, same hair, same glasses, same style: ${st.persona.look}). New scene: ${post.scene || 'a modern office'}. Vertical 9:16 smartphone selfie photo, she looks straight into the camera, mouth closed, natural light, real skin texture, candid UGC look, no text.`.slice(0, 2000) }) }));
+      prompt: `The exact same woman as in the reference photos (same face, same hair, same glasses, same style: ${st.persona.look}). New scene: ${post.scene || 'a modern office'}. Vertical 9:16 photo from a phone propped on the desk, she looks straight into the camera, mouth closed, hands resting out of frame, no phone or device in her hands, hair neat and smooth, natural light, real skin texture, candid UGC look, no text.`.slice(0, 2000) }) }));
     const d = (b.data || [])[0] || {}; if (!d.b64_json) throw new Error('the scene image came back empty');
     const id = await putMedia(Buffer.from(d.b64_json, 'base64'), 'image/jpeg', 'scene ' + post.id);
     await store.insert(OFFICE, 'office_runs', { agent: 'scene_image', day: ctx.now().slice(0, 10), cost_cents: sceneCents(), status: 'ok', summary: 'scene ' + post.id });
@@ -357,8 +358,7 @@ module.exports = (r, ctx) => {
         await store.update(OFFICE, 'posts', post.id, { status: post.bakeoff ? 'test_ready' : 'ready', jobs, media_id, format: fmt.format || null, rendered_at: ctx.now() });
         if (!post.bakeoff) {
           const caption = `${post.caption}\n\n${(post.hashtags || []).map(x => '#' + x).join(' ')}`.trim();
-          const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
-          await store.update(OFFICE, 'posts', post.id, { approval_id: a.id, status: a.status === 'auto_sent' ? 'published' : 'waiting_approval' });
+          await queueForOwner(post, media_id, caption);
         }
         finished++;
       } catch (e) { await failPost(post, e.message); }
@@ -388,7 +388,7 @@ module.exports = (r, ctx) => {
             secs += v.seconds;
             const b = await j(await fetchImpl(`${HG}/v3/videos`, { method: 'POST', headers: hg, body: JSON.stringify({
               type: 'image', title: post.hook, image: { type: 'base64', media_type: img.mime, data: img.buf.toString('base64') }, audio_url: publicUrl(am, 24 * 3600),
-              aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium', motion_prompt: `Natural UGC selfie-style delivery to camera${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, light hand gestures.`.slice(0, 500) }) }));
+              aspect_ratio: '9:16', resolution: '1080p', expressiveness: 'medium', motion_prompt: `Natural UGC-style delivery to camera (no phone in her hands)${post.scene ? ', ' + post.scene : ''}; subtle head movement, warm expressions, hands relaxed and mostly below frame.`.slice(0, 500) }) }));
             const id = (b.data && b.data.video_id) || b.video_id; if (!id) throw new Error('HeyGen gave no video id');
             jobs.push({ provider: 'heygen', request_id: id, done: false });
             continue;
@@ -402,7 +402,7 @@ module.exports = (r, ctx) => {
             const duration = v.seconds <= 5 ? 5 : v.seconds <= 10 ? 10 : 15;
             const b = await j(await fetchImpl(HF + e.model, { method: 'POST', headers: hf, body: JSON.stringify({ params: {
               input_image: { type: 'image_url', image_url: imgUrl }, input_audio: { type: 'audio_url', audio_url: publicUrl(am, 24 * 3600) },
-              prompt: `Candid UGC selfie video, natural, confident and warm. ${post.scene || ''}`.slice(0, 500), quality: 'high', duration } }) }));
+              prompt: `Candid UGC video, natural, confident and warm, no phone in her hands, hair neat. ${post.scene || ''}`.slice(0, 500), quality: 'high', duration } }) }));
             if (!b.id) throw new Error('Higgsfield gave no job id');
             jobs.push({ provider: 'higgsfield', request_id: b.id, done: false });
             continue;
@@ -413,7 +413,7 @@ module.exports = (r, ctx) => {
             const shot = v.seconds <= 3.8 ? 4 : v.seconds <= 5.8 ? 6 : 8;
             secs += shot; syncSecs += v.seconds;
             const sub = await falSubmit(key, e.model, { image_url: imgUrl, aspect_ratio: '9:16', duration: `${shot}s`, generate_audio: false, resolution: '1080p',
-              prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical selfie UGC video, handheld phone, natural light, real skin texture. She talks to the camera naturally with expressive face and light hand gestures, as if speaking. No captions, no text, no music.`.slice(0, 2000) });
+              prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical UGC video filmed on a phone propped on the desk (no phone or device visible), natural light, real skin texture. She talks to the camera naturally with expressive face and light hand gestures, as if speaking. No captions, no text, no music.`.slice(0, 2000) });
             jobs.push({ ...sub, stage: 'video', sync_model: e.sync_model, audio_url: publicUrl(am, 24 * 3600), done: false });
             continue;
           }
@@ -421,11 +421,11 @@ module.exports = (r, ctx) => {
             const v = await speak(text, st.persona.voice);
             const am = await putMedia(v.buf, v.mime, 'voice ' + post.id);
             secs += v.seconds;
-            input = { image_url: imgUrl, audio_url: publicUrl(am, 24 * 3600), resolution: '1080p', prompt: `${st.persona.look}. ${post.scene || ''}. Natural, candid UGC selfie video, talking to camera.`.slice(0, 1500) };
+            input = { image_url: imgUrl, audio_url: publicUrl(am, 24 * 3600), resolution: '1080p', prompt: `${st.persona.look}. ${post.scene || ''}. Natural, candid UGC video, talking to camera, no phone in her hands, hair neat and still.`.slice(0, 1500) };
           } else {
             secs += e.secs || 8;
             input = { image_url: imgUrl, aspect_ratio: '9:16', duration: `${e.secs || 8}s`, generate_audio: true, resolution: '1080p',
-              prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical selfie UGC video, handheld phone, natural light, real skin texture. She looks into the camera and says, in a confident warm voice: "${text.replace(/"/g, "'")}" No captions, no music.`.slice(0, 2000) };
+              prompt: `${st.persona.look}. ${post.scene || ''}. Candid vertical UGC video filmed on a phone propped on the desk (no phone or device visible), natural light, real skin texture. She looks into the camera and says, in a confident warm voice: "${text.replace(/"/g, "'")}" No captions, no music.`.slice(0, 2000) };
           }
           if (!key) throw new Error('fal.ai not connected (FAL_KEY)');
           jobs.push({ ...(await falSubmit(key, e.model, input)), done: false });
@@ -456,6 +456,52 @@ module.exports = (r, ctx) => {
     }
     return { started, finished };
   }
+  // ---- visual check before the owner sees a video (Dec 13 2026) --------------------------------------------------------------
+  // Owner: "small hallucinations": messy hair, a phone with 8 cameras, a finger stuck to the phone. A few frames go to a vision model
+  // with his past rejection reasons; a video with a glitch is re-rendered once automatically, and if it still has one he gets it
+  // flagged with what was found. No AI connected, or the check itself fails: the video goes to him unchecked (never blocked).
+  const GLITCHES = 'deformed, extra or fused fingers; a hand or finger stuck to or melting into an object; a phone or device with wrong or extra cameras or warped shape; ' +
+    'hair that is messy, warped, or changes shape between frames; warped glasses or face; extra limbs or teeth; garbled text or logos; objects that change between frames';
+  async function frames(buf, n = 4) {
+    const bin = ffmpegPath(); if (!bin || !buf) return [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-')); const v = path.join(dir, 'v.mp4'); fs.writeFileSync(v, buf);
+    try {
+      await new Promise((res, rej) => execFile(bin, ['-y', '-i', v, '-vf', "select='isnan(prev_selected_t)+gte(t-prev_selected_t,3)',scale=480:-2", '-vsync', 'vfr', '-frames:v', String(n), '-q:v', '5', path.join(dir, 'f%d.jpg')], { timeout: 60000 }, e => (e ? rej(e) : res())));
+      return fs.readdirSync(dir).filter(f => f.endsWith('.jpg')).sort().map(f => fs.readFileSync(path.join(dir, f)).toString('base64'));
+    } catch { return []; } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
+  }
+  async function visualCheck(post, media_id) {
+    try {
+      const m = await getMedia(media_id); const imgs = await frames(m && m.buf); if (!imgs.length) return { checked: false };
+      const rej = ctx.officeRejections ? await ctx.officeRejections(['content_post']) : '';
+      const res = await ctx.integrations.ai(OFFICE, `You check frames from a short AI-generated video of a woman (Donna) talking to camera, before the owner sees it. Be strict about visible AI glitches: ${GLITCHES}. Ignore normal video blur and lighting.${rej}\nReturn ONLY JSON: {"pass": true|false, "problems": ["short plain description"]}`,
+        [...imgs.map(b => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b } })), { type: 'text', text: `Frames ${imgs.length}, about 3 seconds apart, in order. Any glitches?` }], 300);
+      if (!res.ok) return { checked: false };
+      await store.insert(OFFICE, 'office_runs', { agent: 'visual_check', day: ctx.now().slice(0, 10), cost_cents: res.cost_cents || 0, provider: 'claude', status: 'ok', summary: 'check ' + post.id });
+      const j = ctx.officeJson ? ctx.officeJson(res.text) : null; if (!j || typeof j.pass !== 'boolean') return { checked: false };
+      return { checked: true, pass: j.pass, problems: (Array.isArray(j.problems) ? j.problems : []).map(x => L.str(x, 160)).slice(0, 5) };
+    } catch { return { checked: false }; }
+  }
+  async function queueForOwner(post, media_id, caption) {
+    const qa = await visualCheck(post, media_id);
+    if (qa.checked && !qa.pass && !(post.qa_retries > 0)) {
+      const avoid = `Avoid these glitches seen last time: ${qa.problems.join('; ')}`;
+      await store.update(OFFICE, 'posts', post.id, { status: 'queued_render', qa_retries: 1, qa_problems: qa.problems, jobs: [], premium_id: null, scene: L.str(`${post.scene || ''}. ${avoid}`, 600) });
+      return null;
+    }
+    const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id, qa: qa.checked ? (qa.pass ? 'clean' : 'flagged') : 'unchecked', qa_problems: qa.problems || [] } });
+    await store.update(OFFICE, 'posts', post.id, { approval_id: a.id, qa: qa.checked ? (qa.pass ? 'clean' : 'flagged') : 'unchecked', status: a.status === 'auto_sent' ? 'published' : 'waiting_approval' });
+    return a;
+  }
+
+  // The owner's approved videos are the style to follow (Dec 13 2026: "take the good stuff I approve").
+  async function liked(n = 5) {
+    const ok = (await store.find(OFFICE, 'approvals', { kind: 'content_post', status: { in: ['approved', 'approved_waiting', 'sent', 'auto_sent'] } }, { limit: 50 })).slice(0, n);
+    const lines = [];
+    for (const a of ok) { const p = a.meta && a.meta.post_id ? await store.get(OFFICE, 'posts', a.meta.post_id) : null; if (p && p.script) lines.push(`- "${L.str(p.hook, 100)}": ${L.str(p.script, 300)}`); }
+    return lines.length ? `\nThe owner APPROVED these. Match their style and quality (new ideas, same feel):\n${lines.join('\n')}` : '';
+  }
+
   async function failPost(post, error) {
     const tries = (post.tries || 0) + 1;
     const errors = [...(post.errors || []), { at: ctx.now(), engine: post.engine || post.planned_engine || null, error: L.str(error, 300) }].slice(-6);
@@ -484,7 +530,7 @@ module.exports = (r, ctx) => {
       const v = await speak(text, st.persona.voice);
       const audioName = await upload(w, v.buf, `donna_${post.id}_${i}${extOf(v.mime)}`, v.mime);
       const frames = Math.min(MAX_FRAMES, Math.floor(Math.max(1, Math.ceil(v.seconds)) * FPS / 4) * 4 + 1);
-      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. Natural talking-head selfie video, vertical, realistic, subtle hand gestures, eye contact.`.slice(0, 2000), negative: NEG, width: W, height: H, frames, fps: FPS, seed, ref_image: ref, audio_file: audioName });
+      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. Natural talking-head video, vertical, realistic, hands relaxed, eye contact.`.slice(0, 2000), negative: NEG, width: W, height: H, frames, fps: FPS, seed, ref_image: ref, audio_file: audioName });
       const res = await fetchImpl(w.base + '/prompt', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: g, client_id: 'donna-' + post.id }) });
       if (!res.ok) throw new Error('worker refused the job ' + res.status + ' ' + (await res.text()).slice(0, 200));
       jobs.push({ prompt_id: (await res.json()).prompt_id, seconds: v.seconds, done: false });
@@ -499,7 +545,7 @@ module.exports = (r, ctx) => {
     const gestures = ['talking to camera, warm smile', 'leaning in slightly, explaining with her hands', 'nodding, confident expression', 'glancing at a laptop then back to camera', 'relaxed, friendly, slight head tilt', 'pointing gently toward the camera, upbeat'];
     const jobs = [];
     for (let i = 0; i < clips; i++) {
-      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. ${gestures[i % gestures.length]}. Vertical selfie video, realistic, natural light.`.slice(0, 2000), negative: NEG, width: W, height: H, frames: I2V_FRAMES, fps: I2V_FPS, seed: 1000 + i, ref_image: ref });
+      const g = fill(graph, { prompt: `${st.persona.look}. ${post.scene || ''}. ${gestures[i % gestures.length]}. Vertical video, realistic, natural light, no phone in her hands.`.slice(0, 2000), negative: NEG, width: W, height: H, frames: I2V_FRAMES, fps: I2V_FPS, seed: 1000 + i, ref_image: ref });
       const res = await fetchImpl(w.base + '/prompt', { method: 'POST', headers: { ...w.auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: g, client_id: 'donna-' + post.id }) });
       if (!res.ok) throw new Error('worker refused the job ' + res.status + ' ' + (await res.text()).slice(0, 200));
       jobs.push({ prompt_id: (await res.json()).prompt_id, done: false });
@@ -527,8 +573,7 @@ module.exports = (r, ctx) => {
       const media_id = await putMedia(await vertical(final), 'video/mp4', 'post ' + post.id);
       await store.update(OFFICE, 'posts', post.id, { status: 'ready', jobs, media_id, rendered_at: ctx.now() });
       const caption = `${post.caption}\n\n${(post.hashtags || []).map(h => '#' + h).join(' ')}`.trim();
-      const a = await ctx.officeQueue('content_post', { to: 'social', subject: post.hook, body: caption, meta: { post_id: post.id, media_id } });
-      await store.update(OFFICE, 'posts', post.id, { approval_id: a.id, status: a.status === 'auto_sent' ? 'published' : 'waiting_approval' });
+      await queueForOwner(post, media_id, caption);
       return true;
     }
     if (changed) await store.update(OFFICE, 'posts', post.id, { jobs });
@@ -832,5 +877,81 @@ module.exports = (r, ctx) => {
     return { __raw: true, body: m.buf, headers: { 'content-type': m.mime } };
   }, 'public');
 
-  return { createPosts, renderQueue, writePosts, chunks, settings, saveSettings: save, analyze, fetchMetrics, pickEngine };
+  // ---- Instagram engagement bot (Dec 13 2026) ---------------------------------------------------------------------------
+  // Every 10 minutes: new comments on her Reels from the last 7 days. Each person who comments gets one private reply (Instagram's
+  // comment-to-DM; only people who interacted can be messaged), up to engage.daily_dms a day. Keyword comments also get a short
+  // public reply. Her own comments and anyone already messaged for that post are skipped. Off switch: content.engage.on.
+  let lastEngage = 0;
+  async function engage() {
+    const st = await settings(); const e = st.content.engage || {};
+    if (!e.on) return { skipped: 'off' };
+    const c = await ctx.integrations.creds(OFFICE, 'meta');
+    if (!c || !c.page_token || !c.ig_user_id) return { skipped: 'Instagram not connected' };
+    const office = await ctx.officeSettings(); const link = (office.booking && office.booking.link) || '';
+    const today = ctx.now().slice(0, 10);
+    let sentToday = (await store.find(OFFICE, 'ig_engaged', { day: today }, { limit: 1000 })).length;
+    const since = Date.parse(ctx.now()) - 7 * 864e5;
+    const posts = (await store.find(OFFICE, 'posts', { status: 'published' }, { limit: 100 })).filter(p => p.published && p.published.instagram && Date.parse(p.published_at || p.updated_at || 0) > since);
+    let dms = 0, replies = 0;
+    const tok = encodeURIComponent(c.page_token);
+    for (const p of posts) {
+      let list; try { list = await j(await fetchImpl(`${G}/${p.published.instagram}/comments?fields=id,text,username,from&limit=50&access_token=${tok}`)); } catch { continue; }
+      for (const cm of list.data || []) {
+        if (sentToday >= (e.daily_dms || 40)) return { dms, replies, capped: true };
+        const who = (cm.from && cm.from.id) || cm.username || '';
+        if (!cm.id || (cm.from && cm.from.id === c.ig_user_id)) continue;
+        if ((await store.find(OFFICE, 'ig_engaged', { comment_id: cm.id })).length) continue;
+        if ((await store.find(OFFICE, 'ig_engaged', { post_id: p.id, who })).length) { await store.insert(OFFICE, 'ig_engaged', { comment_id: cm.id, post_id: p.id, who, day: today, skipped: 'already messaged' }); continue; }
+        const asked = new RegExp(`\\b${String(e.keyword || 'DONNA').replace(/[^A-Za-z0-9]/g, '')}\\b`, 'i').test(cm.text || '');
+        const hi = cm.username ? `Hey @${cm.username}!` : 'Hey!';
+        const text = asked
+          ? `${hi} Donna here 👋 As promised, ${e.promise}: tell me your business name and website and I'll run it for you.${link ? ` Or grab a free 20-min call: ${link}` : ''}`
+          : `${hi} Donna here 👋 Thanks for the comment! I'm the AI front desk that answers every call for local businesses. Want ${e.promise}? Reply with your business website.${link ? ` Or book a free 20-min call: ${link}` : ''}`;
+        let ok = false;
+        try { await j(await fetchImpl(`${G}/${c.page_id || c.ig_user_id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ recipient: { comment_id: cm.id }, message: { text }, access_token: c.page_token }) })); ok = true; dms++; sentToday++; } catch (err) { await store.insert(OFFICE, 'ig_engaged', { comment_id: cm.id, post_id: p.id, who, day: today, error: L.str(err.message, 200) }); continue; }
+        if (asked && e.public_reply) { try { await j(await fetchImpl(`${G}/${cm.id}/replies`, { method: 'POST', body: new URLSearchParams({ message: e.public_reply, access_token: c.page_token }) })); replies++; } catch { /* the DM matters, the public reply is a bonus */ } }
+        await store.insert(OFFICE, 'ig_engaged', { comment_id: cm.id, post_id: p.id, who, username: cm.username || null, day: today, keyword: asked, dm: ok, text: L.str(cm.text, 300) });
+      }
+    }
+    return { dms, replies };
+  }
+  // Replies in her DMs: someone sends their website -> they become an Instagram lead, Donna builds their Leak Report and DMs the link,
+  // and the owner is pinged. Only answers people inside Instagram's 24-hour window (they just messaged), once per message.
+  async function dmReplies() {
+    const c = await ctx.integrations.creds(OFFICE, 'meta');
+    if (!c || !c.page_token || !c.page_id) return { skipped: 'Instagram messaging not connected' };
+    const tok = encodeURIComponent(c.page_token);
+    let convs; try { convs = await j(await fetchImpl(`${G}/${c.page_id}/conversations?platform=instagram&fields=messages.limit(3){id,message,from,created_time}&limit=25&access_token=${tok}`)); } catch (err) { return { error: err.message }; }
+    let leads = 0;
+    for (const cv of convs.data || []) {
+      const msgs = ((cv.messages || {}).data || []); const m = msgs[0];
+      if (!m || !m.from || m.from.id === c.ig_user_id || m.from.id === c.page_id) continue;
+      if (Date.parse(ctx.now()) - Date.parse(m.created_time || 0) > 23 * 3600e3) continue;
+      if ((await store.find(OFFICE, 'ig_dm_handled', { message_id: m.id })).length) continue;
+      await store.insert(OFFICE, 'ig_dm_handled', { message_id: m.id, from: m.from.id, username: m.from.username || null, at: ctx.now() });
+      const site = (String(m.message || '').match(/\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?)/i) || [])[1];
+      const say = async text => fetchImpl(`${G}/${c.page_id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ recipient: { id: m.from.id }, message: { text }, access_token: c.page_token }) });
+      if (!site) { if (ctx.notify) await ctx.notify('inquiry', `Instagram DM from @${m.from.username || 'someone'}`, L.str(m.message, 400), { key: 'igdm:' + m.id }); continue; }
+      const url = /^https?:/i.test(site) ? site : 'https://' + site; const host = url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0].toLowerCase();
+      let [ct] = await store.find(OFFICE, 'contacts', { website_host: host });
+      if (!ct) ct = await store.insert(OFFICE, 'contacts', { name: m.from.username ? '@' + m.from.username : null, company: host, website: url, website_host: host, instagram: m.from.username || null, source: 'instagram', stage: 'New', tags: ['prospect', 'inbound', 'instagram'], customer: false, consent: { email: 'none', sms: 'none', instagram: 'they messaged first', source: 'instagram', at: ctx.now() }, memory: [], last_activity: ctx.now(), found_at: ctx.now() });
+      await say("Got it! Running your leak check now, I'll send it right here in a few minutes.").catch(() => {});
+      const lk = ctx.buildLeak ? await ctx.buildLeak(ct) : { ok: false };
+      if (lk.ok) await say(`Here's your free Revenue Leak Report: ${lk.url}\nWant me to walk you through it?${((await ctx.officeSettings()).booking || {}).link ? ` Book a free 20-min call: ${(await ctx.officeSettings()).booking.link}` : ''}`).catch(() => {});
+      if (ctx.notify) await ctx.notify('inquiry', `Instagram lead: @${m.from.username || 'someone'} sent ${host}`, lk.ok ? `Donna DM'd them their Leak Report: ${lk.url}` : `Leak Report didn't build (${lk.error || 'unknown'}); answer them in Instagram.`, { key: 'iglead:' + m.id });
+      leads++;
+    }
+    return { leads };
+  }
+  async function tick() {
+    if (Date.now() - lastEngage < 10 * 60e3) return { engage: 'later' };
+    lastEngage = Date.now();
+    const out = {};
+    try { out.engage = await engage(); } catch (err) { out.engage = { error: err.message }; }
+    try { out.dms = (await settings()).content.engage.on ? await dmReplies() : { skipped: 'off' }; } catch (err) { out.dms = { error: err.message }; }
+    return out;
+  }
+  r.get('/admin/studio/engaged', async () => store.find(OFFICE, 'ig_engaged', {}, { limit: 200 }), 'admin');
+
+  return { createPosts, renderQueue, writePosts, chunks, settings, saveSettings: save, analyze, fetchMetrics, pickEngine, engage, dmReplies, tick };
 };

@@ -15,11 +15,16 @@ const CHUNK = fs.readFileSync(path.join(__dirname, 'fixtures', 'chunk.mp4'));
 const WAV = fs.readFileSync(path.join(__dirname, 'fixtures', 'voice.wav'));
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), crypto.randomBytes(3000)]);
 
+const QA = { fail: 0, seen: [] };
 function world(mode = 's2v') {
   const calls = []; let pid = 0;
   const reply = (body, status = 200, bin) => ({ ok: status < 400, status, text: async () => (bin ? '' : JSON.stringify(body)), json: async () => body, arrayBuffer: async () => bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length) });
   const fetchImpl = async (url, opt = {}) => {
     url = String(url); calls.push({ url, opt });
+    if (url.includes('api.anthropic.com') && Array.isArray(JSON.parse(opt.body).messages[0].content)) {   // the visual check
+      const bad = QA.fail > 0; if (bad) QA.fail--; QA.seen.push(JSON.parse(opt.body));
+      return reply({ content: [{ type: 'text', text: JSON.stringify(bad ? { pass: false, problems: ['finger stuck to the phone'] } : { pass: true, problems: [] }) }], usage: {} });
+    }
     if (url.includes('api.anthropic.com')) {
       const n = (JSON.parse(opt.body).messages[0].content.match(/Write (\d+) video/) || [0, 1])[1];
       return reply({ content: [{ type: 'text', text: JSON.stringify(Array.from({ length: +n }, (_, i) => ({ pillar: 'missed calls', hook: `Your phone rang at 9pm ${i}`, script: 'Your phone rang at nine. Nobody answered. That customer called your competitor instead, and they booked. I answer every call, day or night, so you never lose that job again. Follow for more.', caption: 'Missed calls are missed money.', hashtags: ['smallbusiness', '#ai'], scene: 'office desk' }))) }], usage: { input_tokens: 500, output_tokens: 300 } });
@@ -34,6 +39,9 @@ function world(mode = 's2v') {
       if (url.includes('/view?')) return reply(null, 200, CHUNK);
     }
     if (url === 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations') { const b = JSON.parse(opt.body); assert.ok(b.image.length >= 1 && b.image[0].startsWith('data:image/')); assert.equal(b.size, '1600x2848'); assert.match(b.prompt, /New scene: /); return reply({ data: [{ b64_json: PNG.toString('base64') }] }); }
+    if (url.includes('graph.facebook.com/v21.0/ig1/comments')) return reply({ data: [{ id: 'cm1', text: 'DONNA please!', username: 'joes_hvac', from: { id: 'u1' } }, { id: 'cm2', text: 'love this', username: 'sara', from: { id: 'u2' } }, { id: 'cm3', text: 'thanks all', username: 'donna.ai', from: { id: 'IGME' } }, { id: 'cm4', text: 'DONNA again', username: 'joes_hvac', from: { id: 'u1' } }] });
+    if (url.includes('/conversations?platform=instagram')) return reply({ data: [{ messages: { data: [{ id: 'dm1', message: 'sure, joeshvac.example', from: { id: 'u1', username: 'joes_hvac' }, created_time: '2026-12-08T14:30:00+0000' }] } }, { messages: { data: [{ id: 'dm2', message: 'how much is it?', from: { id: 'u2', username: 'sara' }, created_time: '2026-12-08T14:40:00+0000' }] } }] });
+    if (url.includes('graph.facebook.com') && (url.endsWith('/messages') || url.endsWith('/replies'))) return reply({ id: 'ok' });
     if (url.includes('graph.facebook.com') && url.includes('fields=like_count')) return reply({ like_count: 40, comments_count: 6 });
     if (url.includes('graph.facebook.com') && url.includes('/insights?metric=views')) return reply({ data: [{ name: 'views', values: [{ value: url.includes('ig_hero') ? 3000 : 900 }] }, { name: 'saved', values: [{ value: 3 }] }, { name: 'shares', values: [{ value: 2 }] }] });
     if (url === 'https://api.higgsfield.ai/v1/speak/higgsfield') { assert.equal(opt.headers['hf-api-key'], 'kid'); const p = JSON.parse(opt.body).params; assert.equal(p.input_image.type, 'image_url'); assert.match(p.input_audio.audio_url, /\/api\/public\/media\//); assert.ok([5, 10, 15].includes(p.duration)); return reply({ id: 'js' + calls.length, jobs: [{ status: 'queued' }] }); }
@@ -304,5 +312,62 @@ test('warm-up mix + new scene per video (Seedream from her base photos) + $250/m
     const ins = (await t.call('GET', '/admin/studio/insights')).body.latest;
     assert.ok(ins.groups.engine.length >= 1);
     assert.equal(ins.groups.engine[0].avg_views >= ins.groups.engine[ins.groups.engine.length - 1].avg_views, true);
+  } finally { await t.close(); }
+});
+
+test('visual check: a glitchy video is re-rendered once with the glitch to avoid; still glitchy goes to the owner flagged; rejection reasons become pinned rules every writer reads', async () => {
+  const t = await boot({ HEYGEN_API_KEY: 'hg', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
+  try {
+    await t.call('PATCH', '/admin/studio/settings', { content: { engine: 'heygen' } });
+    await t.call('POST', '/admin/studio/persona/image', { data_base64: PNG.toString('base64'), mime: 'image/png' });
+    const opts = (await t.call('POST', '/admin/studio/voices/design', {})).body;
+    await t.call('POST', '/admin/studio/voices/choose', { option_id: opts[0].id });
+    await t.call('POST', '/admin/studio/posts', { count: 1 });
+    QA.fail = 2; QA.seen.length = 0;
+    for (let i = 0; i < 4; i++) await t.call('POST', '/admin/office/run/renderer');
+    const [p] = (await t.call('GET', '/admin/studio/posts')).body;
+    assert.ok(QA.seen.length >= 2, 'frames were checked');
+    assert.equal(QA.seen[0].messages[0].content[0].type, 'image');
+    assert.equal(p.qa_retries, 1); assert.match(p.scene, /Avoid these glitches seen last time: finger stuck to the phone/);
+    assert.equal(p.status, 'waiting_approval'); assert.equal(p.qa, 'flagged');
+    const [a] = (await t.call('GET', '/admin/office/approvals?status=pending')).body;
+    assert.deepEqual(a.meta.qa_problems, ['finger stuck to the phone']);
+    assert.doesNotMatch(a.body, /finger/, 'the public caption stays clean');
+    await t.call('POST', `/admin/office/approvals/${a.id}/decide`, { approve: false, feedback: 'her hair looks messed up' });
+    const rules = await t.api.ctx.store.find('donna', 'brain', { kind: 'rule', pinned: true });
+    assert.ok(rules.some(r => /hair looks messed up.*Never repeat/.test(r.text)));
+    await t.call('POST', '/admin/studio/posts', { count: 1 });
+    const writer = t.w.calls.filter(c => c.url.includes('anthropic') && !Array.isArray(JSON.parse(c.opt.body).messages[0].content)).pop();
+    assert.match(JSON.parse(writer.opt.body).system, /REJECTED these before[\s\S]*her hair looks messed up/);
+  } finally { QA.fail = 0; await t.close(); }
+});
+
+test('Instagram bot: every commenter gets one DM (keyword ones a public reply too), never her own or twice; a website sent back becomes a lead with a Leak Report; approved videos and the comment call steer the writer', async () => {
+  const t = await boot({ META_PAGE_TOKEN: 'pt', META_PAGE_ID: 'PAGE', META_IG_USER_ID: 'IGME', COMFYUI_SELFHOST_URL: '' });
+  try {
+    const st = t.api.ctx.store;
+    const p = await st.insert('donna', 'posts', { hook: 'Who answers at 7pm?', script: 'Who answers your phone at 7 p.m.? Comment DONNA.', status: 'published', published: { instagram: 'ig1' }, published_at: '2026-12-08T12:00:00.000Z' });
+    const r = await t.api.ctx.mod.studio.engage();
+    assert.deepEqual(r, { dms: 2, replies: 1 });
+    const dms = t.w.calls.filter(c => c.url.endsWith('/PAGE/messages')).map(c => JSON.parse(c.opt.body));
+    assert.deepEqual(dms.map(d => d.recipient.comment_id), ['cm1', 'cm2']);
+    assert.match(dms[0].message.text, /@joes_hvac.*free missed-call leak check/);
+    assert.equal(t.w.calls.filter(c => c.url.endsWith('/replies')).length, 1, 'public reply only on the keyword comment');
+    assert.deepEqual(await t.api.ctx.mod.studio.engage(), { dms: 0, replies: 0 }, 'nobody twice');
+    t.api.ctx.buildLeak = async c => ({ ok: true, url: 'https://hq.test/leak?c=' + c.id });
+    const d = await t.api.ctx.mod.studio.dmReplies();
+    assert.deepEqual(d, { leads: 1 });
+    const [lead] = await st.find('donna', 'contacts', { website_host: 'joeshvac.example' });
+    assert.equal(lead.source, 'instagram'); assert.ok(lead.tags.includes('inbound'));
+    const sent = t.w.calls.filter(c => c.url.endsWith('/PAGE/messages')).map(c => JSON.parse(c.opt.body)).filter(b => b.recipient.id === 'u1');
+    assert.ok(sent.some(b => /Leak Report: https:\/\/hq\.test\/leak/.test(b.message.text)));
+    const inbox = await st.find('donna', 'office_inbox', {});
+    assert.ok(inbox.some(x => /Instagram lead: @joes_hvac/.test(x.title)) && inbox.some(x => /Instagram DM from @sara/.test(x.title)));
+    assert.deepEqual(await t.api.ctx.mod.studio.dmReplies(), { leads: 0 }, 'each message answered once');
+    await st.insert('donna', 'approvals', { kind: 'content_post', status: 'approved_waiting', meta: { post_id: p.id } });
+    await t.call('POST', '/admin/studio/posts', { count: 1 });
+    const writer = JSON.parse(t.w.calls.filter(c => c.url.includes('anthropic')).pop().opt.body).system;
+    assert.match(writer, /APPROVED these[\s\S]*Who answers at 7pm/);
+    assert.match(writer, /comment "DONNA"/);
   } finally { await t.close(); }
 });

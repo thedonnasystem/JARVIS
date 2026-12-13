@@ -115,6 +115,12 @@ module.exports = (r, ctx) => {
     await ctx.event(OFFICE, 'office.approval_waiting', { approval_id: a.id, kind });
     return a;
   }
+  async function rejections(kinds, n = 40) {
+    const ds = (await store.find(OFFICE, 'decisions', { approved: false }, { limit: 500 })).filter(d => d.feedback && kinds.includes(d.kind)).slice(0, n);
+    if (!ds.length) return '';
+    return `\nThe owner REJECTED these before. Never repeat any of these mistakes (check every draft against this list):\n${ds.map(d => `- ${d.subject ? `"${L.str(d.subject, 100)}": ` : ''}${d.feedback}`).join('\n')}`;
+  }
+  ctx.officeRejections = (kinds, n) => rejections(kinds, n);
   ctx.officeQueue = queue;
   ctx.officeThink = (...a) => think(...a);
   ctx.officeRecall = async (topic, n) => brainText(await recall(topic, n));
@@ -178,8 +184,10 @@ module.exports = (r, ctx) => {
     const a = await store.get(OFFICE, 'approvals', id); if (!a) throw L.notFound('nothing to approve with that id');
     if (!['pending', 'approved_waiting', 'failed'].includes(a.status)) throw L.bad('already ' + a.status);
     const edited = !!((body && body.trim() !== a.body.trim()) || (subject && subject.trim() !== a.subject.trim()));
-    await store.insert(OFFICE, 'decisions', { approval_id: a.id, kind: a.kind, approved: !!approve, edited, feedback: L.str(feedback, 1000) || null, before: edited ? { subject: a.subject, body: a.body } : null, after: edited ? { subject, body } : null });
-    if (feedback) await remember('lesson', `${approve ? 'Approved' : 'Rejected'} a ${KINDS[a.kind] || a.kind}: ${feedback}`, { topic: a.kind, source: 'owner_decision' });
+    await store.insert(OFFICE, 'decisions', { approval_id: a.id, kind: a.kind, approved: !!approve, edited, feedback: L.str(feedback, 1000) || null, subject: L.str(a.subject, 200) || null, before: edited ? { subject: a.subject, body: a.body } : null, after: edited ? { subject, body } : null });
+    // Owner (Dec 13 2026): a rejection's reason must never be repeated, so it becomes a pinned rule (always read first), not a soft lesson.
+    if (feedback && !approve) await remember('rule', `Owner rejected a ${KINDS[a.kind] || a.kind} ("${L.str(a.subject, 120)}") because: ${feedback}. Never repeat this.`, { topic: a.kind, source: 'owner_rejection', pinned: true });
+    else if (feedback) await remember('lesson', `Approved a ${KINDS[a.kind] || a.kind}: ${feedback}`, { topic: a.kind, source: 'owner_decision' });
     if (edited) await remember('lesson', `Owner rewrote a ${KINDS[a.kind] || a.kind}. Owner's version: "${L.str(body || a.body, 600)}"`, { topic: a.kind, source: 'owner_edit' });
     if (!approve) {
       await store.update(OFFICE, 'approvals', a.id, { status: 'rejected', decided_at: ctx.now(), feedback: L.str(feedback, 1000) || null });
@@ -287,7 +295,7 @@ module.exports = (r, ctx) => {
     const past = await store.find(OFFICE, 'messages', { contact_id: c.id }, { limit: 10 });
     const route = await emailRoute(kind);
     const res = await think('writer',
-      `You write emails for ${st.sender.name} at ${st.sender.company}. Offer: ${st.offer.summary}\nPlain English, short (under 120 words), one clear ask (a quick call or reply), no hype, no fake numbers, no made-up facts about them. Sign as ${st.sender.name}. Do NOT add an address or unsubscribe line (added automatically).\nRules, preferences and lessons from the owner (follow them exactly):\n${brainText(await recall(kind + ' ' + (c.niche || ''), 25))}`,
+      `You write emails for ${st.sender.name} at ${st.sender.company}. Offer: ${st.offer.summary}\nPlain English, short (under 120 words), one clear ask (a quick call or reply), no hype, no fake numbers, no made-up facts about them. Sign as ${st.sender.name}. Do NOT add an address or unsubscribe line (added automatically).\nRules, preferences and lessons from the owner (follow them exactly):\n${brainText(await recall(kind + ' ' + (c.niche || ''), 25))}${await rejections([kind, 'outreach_email', 'followup_email', 'offer_email', 'reply_email'])}`,
       `Write a ${KINDS[kind]}.\nTo: ${c.name || 'the owner'} at ${c.company} (${c.niche || 'local business'}, ${c.city || ''}). Website: ${c.website}\nTrue detail to mention: ${c.personal_line || 'none'}\nWhy they fit: ${c.fit_reason || ''}\nEarlier emails:\n${past.map(m => m.body.slice(0, 400)).join('\n---\n') || 'none'}\n${extra}\nReturn ONLY JSON: {"subject":"","body":""}`, 900, { route });
     if (!res.ok) return res;
     const d = json(res.text) || {};
