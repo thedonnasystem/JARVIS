@@ -82,6 +82,7 @@ module.exports = (r, ctx) => {
       return { ok: res.ok };
     } catch (e) { return { ok: false, error: e.message }; }
   }
+  ctx.officeTelegram = tgCall;
   async function mailReady() {
     const st = await ctx.officeSettings();
     return !!(st.sender && st.sender.address) && !!(await ctx.integrations.connected(OFFICE, 'resend'));

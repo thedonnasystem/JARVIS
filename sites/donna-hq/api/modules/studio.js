@@ -705,6 +705,12 @@ module.exports = (r, ctx) => {
       return (await j(await fetchImpl('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status', { method: 'POST', headers: { authorization: 'Bearer ' + tok.access_token, 'content-type': `multipart/related; boundary=${bnd}` }, body }))).id;
     },
     async tiktok(c, url, caption) {
+      // Access tokens last a day: refresh with the stored refresh token first (Connect stores both).
+      if (c.refresh_token && c.client_key && c.client_secret && (!c.expires_at || Date.parse(c.expires_at) - Date.parse(ctx.now()) < 3600e3)) {
+        const t = await j(await fetchImpl('https://open.tiktokapis.com/v2/oauth/token/', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_key: c.client_key, client_secret: c.client_secret, grant_type: 'refresh_token', refresh_token: c.refresh_token }) }));
+        await ctx.integrations.save(OFFICE, 'tiktok', { expires_at: new Date(Date.parse(ctx.now()) + (t.expires_in || 86400) * 1000).toISOString() }, { access_token: t.access_token, refresh_token: t.refresh_token || c.refresh_token });
+        c = { ...c, access_token: t.access_token };
+      }
       const b = await j(await fetchImpl('https://open.tiktokapis.com/v2/post/publish/video/init/', { method: 'POST', headers: { authorization: 'Bearer ' + c.access_token, 'content-type': 'application/json; charset=UTF-8' },
         body: JSON.stringify({ post_info: { title: caption.slice(0, 2200), privacy_level: c.privacy || 'SELF_ONLY', is_aigc: true, disable_comment: false }, source_info: { source: 'PULL_FROM_URL', video_url: url } }) }));
       return (b.data || {}).publish_id;
@@ -716,11 +722,24 @@ module.exports = (r, ctx) => {
     for (const [pl, [integ, keys]] of Object.entries(NEEDS)) { const c = await ctx.integrations.creds(OFFICE, integ); out[pl] = keys.every(k => c[k]) ? c : null; }
     return out;
   }
+  // Platforms the owner posts by hand for now (Dec 13 2026: YouTube and TikTok keep API uploads private until each approves
+  // the app). An approved video comes to his Telegram once, ready to share, with the caption as its own message to copy.
+  async function handOff(post, a, platforms) {
+    if (!platforms.length || post.handoff_at || !ctx.officeTelegram) return false;
+    const names = platforms.map(p => ({ youtube: 'YouTube Shorts', tiktok: 'TikTok', instagram: 'Instagram', facebook: 'Facebook' }[p] || p)).join(' and ');
+    const v = await ctx.officeTelegram('sendVideo', { video: publicUrl(a.meta.media_id || post.media_id, 7 * 86400), caption: `Approved. Post this on ${names}: save or share it, then paste the caption below.`, supports_streaming: true });
+    if (!v.ok) return false;
+    await ctx.officeTelegram('sendMessage', { text: a.body || post.caption || '' });
+    await store.update(OFFICE, 'posts', post.id, { handoff_at: ctx.now(), handoff: platforms });
+    return true;
+  }
   ctx.publishContent = async (a) => {
     const post = await store.get(OFFICE, 'posts', a.meta && a.meta.post_id); if (!post) return { ok: false, error: 'post not found' };
     const st = await settings(); const conn = await connectedPlatforms();
-    const targets = (st.content.platforms || PLATFORMS).filter(p => conn[p]);
-    if (!targets.length) return { ok: false, not_connected: true, error: 'No social accounts connected yet (Content > Accounts).' };
+    const manual = (st.content.manual || ['youtube', 'tiktok']).filter(p => (st.content.platforms || PLATFORMS).includes(p));
+    const handed = await handOff(post, a, manual);
+    const targets = (st.content.platforms || PLATFORMS).filter(p => conn[p] && !manual.includes(p));
+    if (!targets.length) return { ok: false, not_connected: true, handed_off: handed || !!post.handoff_at, error: 'No social accounts connected yet for automatic posting (Instagram/Facebook).' };
     const media = await getMedia(a.meta.media_id || post.media_id); if (!media) return { ok: false, error: 'video file missing' };
     const url = publicUrl(a.meta.media_id || post.media_id);
     const published = {}, errors = {};
@@ -818,6 +837,8 @@ module.exports = (r, ctx) => {
       c.monthly_cents = Math.max(0, L.money(c.monthly_cents));
       c.renderer = c.renderer === 'gpu' ? 'gpu' : 'auto'; c.premium_daily_cents = Math.max(0, L.money(c.premium_daily_cents));
       if (body.content.engine) c.engine = ENGINES[body.content.engine] ? body.content.engine : (cur.content.engine || 'hero_veo');
+      if (Array.isArray(body.content.manual)) c.manual = body.content.manual.filter(p => PLATFORMS.includes(p));   // posted by hand until the platform approves the app
+      if (body.content.engage && typeof body.content.engage === 'object') c.engage = { ...(cur.content.engage || {}), ...L.pick(body.content.engage, ['on', 'keyword', 'promise', 'daily_dms', 'public_reply']) };
       if (Array.isArray(body.content.mix)) c.mix = body.content.mix.filter(m => m && ENGINES[m.engine]).slice(0, 6).map(m => (m.every_days ? { engine: m.engine, every_days: Math.max(1, Math.min(14, L.num(m.every_days, 2))) } : { engine: m.engine, per_day: Math.max(0, Math.min(6, L.num(m.per_day, 1))) }));
       if (body.content.engine_overrides && typeof body.content.engine_overrides === 'object') c.engine_overrides = Object.fromEntries(Object.entries(body.content.engine_overrides).filter(([k, v]) => ENGINES[k] && v && typeof v === 'object').map(([k, v]) => [k, Object.fromEntries(Object.entries({ label: L.str(v.label, 80), model: /^[a-z0-9-]+\/[a-z0-9./_-]+$/i.test(String(v.model || '')) ? v.model : null, sync_model: /^[a-z0-9-]+\/[a-z0-9./_-]+$/i.test(String(v.sync_model || '')) ? v.sync_model : null, cents_per_sec: v.cents_per_sec !== undefined && v.cents_per_sec !== '' ? Math.max(0, Math.min(500, Number(v.cents_per_sec) || 0)) : null, sync_cents_per_sec: v.sync_cents_per_sec !== undefined && v.sync_cents_per_sec !== '' ? Math.max(0, Math.min(500, Number(v.sync_cents_per_sec) || 0)) : null }).filter(([, x]) => x !== null && x !== ''))]));
       if (body.content.fallbacks && typeof body.content.fallbacks === 'object') c.fallbacks = Object.fromEntries(Object.entries(body.content.fallbacks).filter(([k, v]) => ENGINES[k] && Array.isArray(v)).map(([k, v]) => [k, v.filter(n => ENGINES[n] && !ENGINES[n].own_voice && n !== k).slice(0, 4)]));

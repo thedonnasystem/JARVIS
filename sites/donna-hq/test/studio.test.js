@@ -100,7 +100,7 @@ test('full content flow: image -> script -> render -> join -> approve -> posted 
     assert.ok(up.body.image_media_id);
     const img = await t.call('GET', '/admin/media/' + up.body.image_media_id);
     assert.equal(img.type, 'image/png'); assert.equal(img.body.length, PNG.length);
-    await t.call('PATCH', '/admin/studio/settings', { content: { renderer: 'gpu', mix: [{ engine: 'hero_veo', per_day: 2 }] } });
+    await t.call('PATCH', '/admin/studio/settings', { content: { renderer: 'gpu', manual: [], mix: [{ engine: 'hero_veo', per_day: 2 }] } });
     const made = (await t.call('POST', '/admin/office/run/creator')).body;
     assert.equal(made.planned[0].written, 2);
     assert.match((await t.call('POST', '/admin/office/run/creator')).body.skipped, /already written/);
