@@ -18,7 +18,7 @@ async function boot(env = {}) {
     if (url.includes('api.telegram.org')) { sent.push({ url, opt }); return reply({ ok: true }); }
     if (url.includes('/oauth/access_token') && url.includes('fb_exchange_token')) return reply({ access_token: 'LONGUSER' });
     if (url.includes('/oauth/access_token')) return reply({ access_token: 'SHORTUSER' });
-    if (url.includes('/me/accounts')) return reply({ data: [{ id: 'P0', name: 'Other page', access_token: 'PT0' }, { id: 'PAGE1', name: 'Donna.AI', access_token: 'PAGETOKEN', instagram_business_account: { id: 'IG1', username: 'donna.ai' } }] });
+    if (url.includes('/me/accounts')) return reply({ data: [{ id: 'P0', name: 'Rightway Auto Detailing', access_token: 'PT0', instagram_business_account: { id: 'IG0', username: 'rightway.detailing' } }, { id: 'PAGE1', name: 'Donna.AI', access_token: 'PAGETOKEN', instagram_business_account: { id: 'IG1', username: 'donna.ai' } }, { id: 'P2', name: 'Alfendinoz', access_token: 'PT2' }] });
     if (url.includes('oauth2.googleapis.com/token')) return reply({ access_token: 'GAT', refresh_token: 'GRT' });
     if (url.includes('youtube/v3/channels')) return reply({ items: [{ snippet: { title: 'Donna AI' } }] });
     if (url.includes('open.tiktokapis.com/v2/oauth/token')) return reply({ access_token: 'TTA', refresh_token: 'TTR', expires_in: 86400 });
@@ -64,7 +64,13 @@ test('connect by click: signed links, Meta finds the Page with Instagram, YouTub
     assert.equal(fb.hostname, 'www.facebook.com'); assert.match(fb.searchParams.get('scope'), /instagram_content_publish/);
     const cb = await fetch(t.base + '/public/connect/meta/callback?code=C1&state=' + encodeURIComponent(fb.searchParams.get('state')));
     const html = await cb.text();
-    assert.match(html, /Donna\.AI<\/b> and Instagram <b>@donna\.ai/); assert.match(html, /1 approved video\(s\) are going out now/);
+    assert.match(html, /Donna\.AI<\/b> and Instagram <b>@donna\.ai<\/b> for Donna's posts/); assert.match(html, /1 approved video\(s\) are going out now/);
+    assert.match(html, /ready for your other brands: Rightway Auto Detailing, Alfendinoz/);
+    const rw = await t.api.ctx.socialPageFor('Rightway Detailing');
+    assert.equal(rw.page_id, 'P0'); assert.equal(rw.token, 'PT0', 'each brand goes to its own Page, no picking');
+    assert.equal((await t.api.ctx.socialPageFor(['Alfendinoz'])).page_id, 'P2');
+    const stored = await st.find('donna', 'social_pages', {});
+    assert.equal(stored.length, 3); assert.ok(stored.every(p => !JSON.stringify(p).includes('PT0')), 'tokens are sealed at rest');
     const meta = await t.api.ctx.integrations.creds('donna', 'meta');
     assert.equal(meta.page_token, 'PAGETOKEN'); assert.equal(meta.ig_user_id, 'IG1');
     assert.equal((await st.get('donna', 'approvals', a.id)).status, 'sent');

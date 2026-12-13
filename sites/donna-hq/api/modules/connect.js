@@ -64,13 +64,14 @@ module.exports = (r, ctx) => {
       const c = await ctx.integrations.creds(OFFICE, 'meta');
       const short = await j(await fetchImpl(`${G}/oauth/access_token?${new URLSearchParams({ client_id: c.app_id, client_secret: c.app_secret, redirect_uri: callback('meta'), code })}`));
       const long = await j(await fetchImpl(`${G}/oauth/access_token?${new URLSearchParams({ grant_type: 'fb_exchange_token', client_id: c.app_id, client_secret: c.app_secret, fb_exchange_token: short.access_token })}`));
-      const pages = (await j(await fetchImpl(`${G}/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}&limit=50&access_token=${encodeURIComponent(long.access_token)}`))).data || [];
-      const pick = pages.find(p => p.instagram_business_account) || pages[0];
-      if (!pick) throw new Error('no Facebook Page found on that account. Instagram posting needs a Page linked to the Instagram account.');
-      const ig = pick.instagram_business_account || {};
-      await ctx.integrations.save(OFFICE, 'meta', { page_id: pick.id, page_name: pick.name, ig_user_id: ig.id || '', ig_username: ig.username || '' }, { page_token: pick.access_token });
-      return `Facebook Page <b>${esc(pick.name)}</b>${ig.id ? ` and Instagram <b>@${esc(ig.username || ig.id)}</b>` : ' (no Instagram account is linked to this Page yet: link it in Instagram settings, then tap the link again)'}`
-        + (pages.length > 1 ? `<p>You manage ${pages.length} Pages; I picked the one ${ig.id ? 'with Instagram linked' : 'first in the list'}.</p>` : '');
+      const pages = (await j(await fetchImpl(`${G}/me/accounts?fields=id,name,username,access_token,instagram_business_account{id,username}&limit=100&access_token=${encodeURIComponent(long.access_token)}`))).data || [];
+      if (!pages.length) throw new Error('no Facebook Page found on that account. Instagram posting needs a Page linked to the Instagram account.');
+      await savePages(pages);
+      const pick = await pageFor(await brandNames());
+      await useForDonna(pick);
+      const others = pages.filter(p => p.id !== pick.page_id);
+      return `Facebook Page <b>${esc(pick.name)}</b>${pick.ig_user_id ? ` and Instagram <b>@${esc(pick.ig_username || pick.ig_user_id)}</b>` : ' (no Instagram account is linked to this Page yet: link it in Instagram settings, then tap the link again)'} for Donna's posts`
+        + (others.length ? `<p>Also saved, ready for your other brands: ${others.map(p => esc(p.name)).join(', ')}. Each brand's posts go to the Page whose name matches it.</p>` : '');
     },
     async youtube(code) {
       const c = await ctx.integrations.creds(OFFICE, 'youtube');
@@ -105,6 +106,48 @@ module.exports = (r, ctx) => {
     return page('Connected', `<h1>✅ Connected.</h1><p>${done}</p>${posted ? `<p>${posted} approved video(s) are going out now.</p>` : ''}<p>You can close this.</p>`);
   }, 'public');
 
+  // ---- every Page he owns, and which one a brand posts to (owner, Dec 13 2026: "handle multiple pages I own, but I don't have
+  // to select, it should just know which one to go to"). All Pages are kept (tokens sealed); a brand's posts go to the Page whose
+  // name or Instagram handle best matches the brand's own names. No match at all: the one with Instagram linked, and he is told.
+  const norm = x => String(x || '').toLowerCase().replace(/\.(ai|com|ca|co)\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  async function savePages(pages) {
+    const k = L.appKey(ctx.env); if (!k) throw new L.HttpError(503, 'DONNA_APP_KEY is not set, so keys cannot be stored safely');
+    for (const p of pages) {
+      const ig = p.instagram_business_account || {};
+      const row = { page_id: p.id, name: p.name, username: p.username || null, ig_user_id: ig.id || null, ig_username: ig.username || null, token_sealed: L.seal(k, `donna:page:${p.id}`, p.access_token), saved_at: ctx.now() };
+      const [old] = await store.find(OFFICE, 'social_pages', { page_id: p.id });
+      if (old) await store.update(OFFICE, 'social_pages', old.id, row); else await store.insert(OFFICE, 'social_pages', row);
+    }
+  }
+  function matchScore(page, names) {
+    const hay = [page.name, page.username, page.ig_username].map(norm).filter(Boolean);
+    let best = 0;
+    for (const n of names.map(norm).filter(Boolean)) for (const h of hay) {
+      if (h === n) best = Math.max(best, 100);
+      else if (h.includes(n) || n.includes(h)) best = Math.max(best, 60 + Math.min(n.length, h.length));
+      else { const a = new Set(n.split(' ')), b = h.split(' '); const shared = b.filter(w => w.length > 2 && a.has(w)).length; if (shared) best = Math.max(best, 20 * shared); }
+    }
+    return best + (page.ig_user_id ? 5 : 0);
+  }
+  async function pageFor(names) {
+    const pages = await store.find(OFFICE, 'social_pages', {}, { limit: 200 });
+    if (!pages.length) return null;
+    const ranked = pages.map(p => ({ p, s: matchScore(p, names) })).sort((a, b) => b.s - a.s);
+    const top = ranked[0];
+    const k = L.appKey(ctx.env);
+    return { ...top.p, matched: top.s > 5, token: k ? L.unseal(k, `donna:page:${top.p.page_id}`, top.p.token_sealed) : null };
+  }
+  async function brandNames() {
+    const st = await ctx.officeSettings();
+    return ['Donna', 'Donna.AI', 'Donna AI', st.sender && st.sender.company, ...(st.social_names || [])].filter(Boolean);
+  }
+  async function useForDonna(pick) {
+    if (!pick || !pick.token) return;
+    await ctx.integrations.save(OFFICE, 'meta', { page_id: pick.page_id, page_name: pick.name, ig_user_id: pick.ig_user_id || '', ig_username: pick.ig_username || '' }, { page_token: pick.token });
+    if (!pick.matched && ctx.notify) await ctx.notify('alert', `Donna posts to "${pick.name}" for now`, `None of your Pages is named like Donna.AI, so I used "${pick.name}". Rename the right Page or tell Claude which one.`, { key: 'page-guess:' + pick.page_id });
+  }
+  ctx.socialPageFor = names => pageFor(Array.isArray(names) ? names : [names]);   // for other brands' offices later
+
   // Approved videos that were waiting for an account go out as soon as one is connected.
   async function postWaiting() {
     let n = 0;
@@ -125,7 +168,7 @@ module.exports = (r, ctx) => {
     return what === 'meta' ? !!(c.page_token && c.page_id) : what === 'youtube' ? !!c.refresh_token : !!c.access_token;
   }
   r.post('/admin/connect/links', async ({ body }) => (body && body.send ? sendLinks() : links()), 'admin');
-  r.get('/admin/connect/status', async () => links(), 'admin');
+  r.get('/admin/connect/status', async () => ({ ...(await links()), pages: (await store.find(OFFICE, 'social_pages', {}, { limit: 200 })).map(p => ({ name: p.name, instagram: p.ig_username, page_id: p.page_id })) }), 'admin');
 
   // Once a developer app is ready and the account isn't connected, the owner gets the links in Telegram (at most once a day, daytime).
   async function sendLinks() {
@@ -144,5 +187,5 @@ module.exports = (r, ctx) => {
     return { sent: true };
   }
   ctx.connectLink = link;
-  return { links, postWaiting, sendLinks, tick };
+  return { links, postWaiting, sendLinks, tick, pageFor, brandNames };
 };
