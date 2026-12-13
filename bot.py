@@ -2206,6 +2206,10 @@ async def jarvis_reply(chat_id: int, user_text: str, context, typing: bool = Tru
     """One owner turn with Jarvis: same brain, tools, memory and history for Telegram and the web app.
     Returns the reply text. Only call this for the owner. Owner (Dec 13 2026): Jarvis asks before he uses paid AI for a hard ask;
     `paid` is his answer (True = Sonnet, False = free models, or Haiku while they're off)."""
+    if paid is None and chat_id in _REJECT_PENDING and (user_text or "").strip() and not (user_text or "").startswith("/"):
+        aid = _REJECT_PENDING.pop(chat_id)
+        t = user_text.strip()
+        return await donna_reject(aid, "" if t.lower() in ("skip", "no reason") else t)
     if paid is None and chat_id in _PAID_PENDING:
         answer = _PAID_WORDS.get((user_text or "").strip().lower().rstrip(".!"))
         if answer is not None:
@@ -2425,6 +2429,46 @@ def donna_decision_text(approve: bool, r: dict) -> str:
     return "✅ Approved, but it couldn't go out: " + (err[:200] or st or "unknown reason")
 
 
+_REJECT_PENDING: dict = {}     # chat_id -> Donna approval id waiting for the owner's reason
+REJECT_REASONS = {"voice": "I don't like the voice", "fake": "It looks fake / AI-ish", "hook": "The hook is weak",
+                  "long": "Too long", "brand": "Off-brand: not how Donna should come across"}
+
+
+def reject_reason_buttons(aid: str) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(label, callback_data=f"dr:{code}:{aid}")] for code, label in
+            (("voice", "🎙 Voice"), ("fake", "🤖 Looks fake"), ("hook", "🪝 Weak hook"), ("long", "⏱ Too long"), ("brand", "🎨 Off-brand"))]
+    return InlineKeyboardMarkup(rows + [[InlineKeyboardButton("Skip reason", callback_data=f"dr:skip:{aid}")]])
+
+
+async def donna_reject(aid: str, reason: str) -> str:
+    """Record the owner's rejection with his reason (Donna stores it as a lesson her content writer reads)."""
+    import hq_railway
+    body = {"approve": False}
+    if reason:
+        body["feedback"] = reason[:1000]
+    try:
+        await asyncio.to_thread(hq_railway.donna_api, "POST", f"/admin/office/approvals/{aid}/decide", body)
+    except Exception as e:
+        return f"Donna couldn't record that: {str(e)[:200]}"
+    return f"❌ Rejected. Donna will remember: \"{reason[:200]}\"" if reason else "❌ Rejected."
+
+
+async def reject_reason_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    try:
+        await q.answer()
+    except Exception:
+        pass
+    if not _is_owner(q.from_user.id):
+        return
+    _, code, aid = q.data.split(":", 2)
+    if not _APPROVAL_ID.match(aid):
+        return
+    _REJECT_PENDING.pop(q.message.chat_id, None)
+    msg = await donna_reject(aid, REJECT_REASONS.get(code, ""))
+    await hq_core.edit_callback(q, msg)
+
+
 async def donna_decide_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Approve / Reject taps on Donna's videos and emails: she sends them to the owner through this bot (Dec 13 2026)."""
     q = update.callback_query
@@ -2436,6 +2480,20 @@ async def donna_decide_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     _, d, aid = q.data.split(":", 2)
     approve = d == "y"
+    if not approve and _APPROVAL_ID.match(aid):
+        # Owner (Dec 13 2026): a rejection asks why, so Donna learns what's wrong. Nothing is recorded until he answers.
+        _REJECT_PENDING[q.message.chat_id] = aid
+        try:
+            await q.answer()
+        except Exception:
+            pass
+        try:
+            await q.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await hq_core.send_to(context.bot, q.message.chat_id, "Why are you rejecting it? Tap a reason or type your own. Donna remembers it for the next ones.",
+                              reply_markup=reject_reason_buttons(aid))
+        return
     if not _APPROVAL_ID.match(aid):
         msg = "That button is broken: open HQ to decide."
     else:
@@ -2931,6 +2989,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(approval_callback, pattern=r"^approve:"))
     app.add_handler(CallbackQueryHandler(paid_callback, pattern=r"^pa:[yn]$"))
     app.add_handler(CallbackQueryHandler(donna_decide_callback, pattern=r"^dn:[yn]:"))
+    app.add_handler(CallbackQueryHandler(reject_reason_callback, pattern=r"^dr:[a-z]+:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
 

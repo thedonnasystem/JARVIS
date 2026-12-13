@@ -109,6 +109,35 @@ class ChatRouting(unittest.TestCase):
             asyncio.run(b.donna_decide_callback(upd, ctx))
             api.assert_not_called()
 
+    def test_reject_asks_why_and_the_reason_reaches_donna(self):
+        b = self.bot
+        q = mock.MagicMock(data="dn:n:ap_X1")
+        q.from_user.id = 1
+        q.message.chat_id = 1
+        q.answer = mock.AsyncMock()
+        q.edit_message_reply_markup = mock.AsyncMock()
+        q.edit_message_text = mock.AsyncMock()
+        upd = mock.MagicMock(callback_query=q)
+        import hq_railway
+        with mock.patch.object(b, "JARVIS_OWNER_ID", "1"), mock.patch.object(b.hq_waterfall, "touch"), \
+                mock.patch.object(hq_railway, "donna_api", return_value={"status": "rejected"}) as api, \
+                mock.patch.object(b.hq_core, "send_to", new=mock.AsyncMock()) as send:
+            asyncio.run(b.donna_decide_callback(upd, mock.MagicMock()))
+            api.assert_not_called()                                   # nothing recorded until he says why
+            self.assertIn("Why", send.call_args.args[2])
+            codes = [r[0].callback_data for r in send.call_args.kwargs["reply_markup"].inline_keyboard]
+            self.assertIn("dr:voice:ap_X1", codes)
+            self.assertEqual(b._REJECT_PENDING[1], "ap_X1")
+            q.data = "dr:voice:ap_X1"                                 # a quick reason
+            asyncio.run(b.reject_reason_callback(upd, mock.MagicMock()))
+            api.assert_called_once_with("POST", "/admin/office/approvals/ap_X1/decide", {"approve": False, "feedback": "I don't like the voice"})
+            self.assertNotIn(1, b._REJECT_PENDING)
+            api.reset_mock()                                          # or a typed one, via the normal chat path
+            b._REJECT_PENDING[1] = "ap_X2"
+            out = asyncio.run(b.jarvis_reply(1, "her smile looks frozen", mock.MagicMock(), typing=False))
+            api.assert_called_once_with("POST", "/admin/office/approvals/ap_X2/decide", {"approve": False, "feedback": "her smile looks frozen"})
+            self.assertIn("her smile looks frozen", out)
+
     def test_any_owner_message_ends_coast(self):
         with mock.patch.object(self.bot, "JARVIS_OWNER_ID", "1"), mock.patch.object(self.bot.hq_waterfall, "touch") as touch:
             self.assertTrue(self.bot._is_owner(1))
