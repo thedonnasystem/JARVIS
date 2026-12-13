@@ -249,3 +249,29 @@ test('strategist: weekly web research becomes lessons in her memory + a proposal
     assert.equal((await t.call('POST', '/admin/office/run/strategist')).body.field.startsWith('cold email'), true, 'next week: next field');
   } finally { await t.close(); }
 });
+
+test('approvals reach the owner on Telegram: each video with Approve/Reject buttons; emails only once they could really send; never twice, not at night', async () => {
+  const t = await boot();
+  try {
+    const q = t.api.ctx.officeQueue;
+    const v = await q('content_post', { to: 'social', subject: 'A missed call is money walking out the door.', body: 'Caption #donna', meta: { post_id: 'p1', media_id: 'm1' } });
+    await q('outreach_email', { to: 'info@glebe.example', subject: 'Missed calls', body: 'Hi there', business: 'Glebe Plumbing' });
+    t.setNow('2026-12-09T04:00:00.000Z');   // 23:00 Toronto
+    assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { held: 'night' });
+    t.setNow('2026-12-09T15:00:00.000Z');
+    const r = await t.api.ctx.mod.autopilot.pushApprovals();
+    assert.deepEqual(r, { videos: 1, emails: 0 }, 'no mailing address yet, so the email is held back');
+    const vid = t.w.sent.find(s => s.url.endsWith('/sendVideo'));
+    const b = JSON.parse(vid.opt.body);
+    assert.equal(b.chat_id, '42');
+    assert.match(b.video, /^https:\/\/hq\.test\/api\/public\/media\/m1\?e=\d+&s=[0-9a-f]{32}$/);
+    assert.match(b.caption, /missed call is money/);
+    assert.deepEqual(b.reply_markup.inline_keyboard[0].map(x => x.callback_data), [`dn:y:${v.id}`, `dn:n:${v.id}`]);
+    assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 0, emails: 0 }, 'nothing sent twice');
+    await t.api.ctx.officeSaveSettings({ sender: { name: 'Donna', company: 'Donna.AI', address: 'PO Box 1, Ottawa ON' } });
+    assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 0, emails: 1 });
+    const mail = JSON.parse(t.w.sent.filter(s => s.url.endsWith('/sendMessage')).pop().opt.body);
+    assert.match(mail.text, /To: info@glebe\.example \(Glebe Plumbing\)/);
+    assert.ok((await t.api.ctx.mod.autopilot.tick()).approvals, 'runs on the regular tick');
+  } finally { await t.close(); }
+});

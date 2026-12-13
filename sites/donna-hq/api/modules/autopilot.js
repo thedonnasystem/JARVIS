@@ -60,6 +60,47 @@ module.exports = (r, ctx) => {
     return { pushed: send.length };
   }
 
+  // ---- approvals in the owner's Telegram (Dec 13 2026: he never saw content to clear; it only sat in HQ) ----------------
+  // Each finished video goes to his chat as the video itself with Approve / Reject buttons. The bot is Jarvis's, so Jarvis
+  // handles the tap and calls /admin/office/approvals/:id/decide. Emails go only once they could really send (mailing
+  // address + email connected), up to 10 a day; before that, approving one would only fail. Nothing goes out 22:00-07:00.
+  const MAIL_KINDS = ['outreach_email', 'followup_email', 'offer_email', 'reply_email'];
+  const decideButtons = id => ({ inline_keyboard: [[{ text: '✅ Approve', callback_data: `dn:y:${id}` }, { text: '❌ Reject', callback_data: `dn:n:${id}` }]] });
+  async function tgCall(method, payload) {
+    const t = tg(); if (!t) return { ok: false, not_connected: true };
+    try {
+      const res = await ctx.integrations.fetch(`https://api.telegram.org/bot${t.token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: t.chat, ...payload }) });
+      return { ok: res.ok };
+    } catch (e) { return { ok: false, error: e.message }; }
+  }
+  async function mailReady() {
+    const st = await ctx.officeSettings();
+    return !!(st.sender && st.sender.address) && !!(await ctx.integrations.connected(OFFICE, 'resend'));
+  }
+  async function pushApprovals() {
+    if (!tg()) return { skipped: 'Telegram not set' };
+    const hm = L.localParts(ctx.now()).hm; if (hm >= '22:00' || hm < '07:00') return { held: 'night' };
+    const pending = (await store.find(OFFICE, 'approvals', { status: 'pending' }, { limit: 300 })).filter(a => !a.tg_sent);
+    let videos = 0, emails = 0;
+    for (const a of pending.filter(a => a.kind === 'content_post' && a.meta && a.meta.media_id).slice(0, 5)) {
+      const text = L.str(`Donna: video waiting for your OK (tap below, or HQ > Content)\n\n${a.subject || ''}\n\n${a.body || ''}`, 1000);
+      let res = ctx.media ? await tgCall('sendVideo', { video: ctx.media.publicUrl(a.meta.media_id, 7 * 86400), caption: text, supports_streaming: true, reply_markup: decideButtons(a.id) }) : { ok: false };
+      if (!res.ok) res = await tgCall('sendMessage', { text: `${text}\n\nWatch it in HQ > Content.`, reply_markup: decideButtons(a.id), disable_web_page_preview: true });
+      if (!res.ok) break;
+      await store.update(OFFICE, 'approvals', a.id, { tg_sent: ctx.now() }); videos++;
+    }
+    const mail = pending.filter(a => MAIL_KINDS.includes(a.kind));
+    if (mail.length && await mailReady()) {
+      const sentToday = (await store.find(OFFICE, 'approvals', {}, { limit: 1000 })).filter(a => a.kind !== 'content_post' && String(a.tg_sent || '').slice(0, 10) === today()).length;
+      for (const a of mail.slice(0, Math.max(0, 10 - sentToday))) {
+        const res = await tgCall('sendMessage', { text: L.str(`Donna: email waiting for your OK (tap below, or HQ > Approve)\nTo: ${a.to}${a.business ? ` (${a.business})` : ''}\nSubject: ${a.subject}\n\n${a.body}`, 3800), reply_markup: decideButtons(a.id), disable_web_page_preview: true });
+        if (!res.ok) break;
+        await store.update(OFFICE, 'approvals', a.id, { tg_sent: ctx.now() }); emails++;
+      }
+    }
+    return { videos, emails };
+  }
+
   // ---- prospects by name -------------------------------------------------------------------------------------------
   async function findProspect(name) {
     const q = String(name || '').toLowerCase().trim(); if (!q) return null;
@@ -481,5 +522,6 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
     return { field: field.split(':')[0], lessons: n, proposals: p };
   }
   Object.assign(office().RUN, { health, backup, reflect, strategist });
-  return { tick: pushPending, notify, health, backup, reflect, report, handleReply, act };
+  async function tickAll() { const a = await pushPending(); const b = await pushApprovals().catch(e => ({ error: e.message })); return { ...a, approvals: b }; }
+  return { tick: tickAll, pushApprovals, notify, health, backup, reflect, report, handleReply, act };
 };
