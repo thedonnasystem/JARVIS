@@ -2182,9 +2182,38 @@ def _hard_ask(text: str) -> bool:
     return len(t) > 600 or bool(_HARD_WORDS.search(t))
 
 
-async def jarvis_reply(chat_id: int, user_text: str, context, typing: bool = True) -> str:
+class PaidAsk(str):
+    """Jarvis's reply is a question: paid AI for this one or not? Telegram adds the two buttons; the web app shows the text."""
+
+
+_PAID_PENDING: dict = {}       # chat_id -> the message waiting for the owner's paid / free answer
+_PAID_WORDS = {"paid": True, "sonnet": True, "use paid": True, "paid ai": True, "free": False, "no": False, "haiku": False, "cheap": False}
+
+
+def _paid_question() -> PaidAsk:
+    if hq_open_brain.enabled():
+        return PaidAsk("This one needs real thinking. Use paid AI (Sonnet, a few cents) or free models?\nTap a button, or reply \"paid\" or \"free\".")
+    return PaidAsk("This one needs real thinking. Free models are off right now. Use Sonnet (better, a few cents) or Haiku (about 1 cent)?\n"
+                   "Tap a button, or reply \"paid\" or \"free\".")
+
+
+def paid_buttons() -> InlineKeyboardMarkup:
+    cheap = "🆓 Free" if hq_open_brain.enabled() else "🪙 Haiku"
+    return InlineKeyboardMarkup([[InlineKeyboardButton("💰 Paid (Sonnet)", callback_data="pa:y"), InlineKeyboardButton(cheap, callback_data="pa:n")]])
+
+
+async def jarvis_reply(chat_id: int, user_text: str, context, typing: bool = True, paid: bool | None = None) -> str:
     """One owner turn with Jarvis: same brain, tools, memory and history for Telegram and the web app.
-    Returns the reply text. Only call this for the owner."""
+    Returns the reply text. Only call this for the owner. Owner (Dec 13 2026): Jarvis asks before he uses paid AI for a hard ask;
+    `paid` is his answer (True = Sonnet, False = free models, or Haiku while they're off)."""
+    if paid is None and chat_id in _PAID_PENDING:
+        answer = _PAID_WORDS.get((user_text or "").strip().lower().rstrip(".!"))
+        if answer is not None:
+            return await jarvis_reply(chat_id, _PAID_PENDING.pop(chat_id), context, typing, paid=answer)
+        _PAID_PENDING.pop(chat_id, None)     # he moved on: the question lapses
+    if paid is None and _hard_ask(user_text) and os.environ.get("JARVIS_ASK_BEFORE_PAID", "1") != "0":
+        _PAID_PENDING[chat_id] = user_text
+        return _paid_question()
     owner_id = int(JARVIS_OWNER_ID) if JARVIS_OWNER_ID and str(JARVIS_OWNER_ID).isdigit() else 0
     history = load_history(chat_id)
     messages = history + [{"role": "user", "content": user_text}]
@@ -2210,8 +2239,8 @@ async def jarvis_reply(chat_id: int, user_text: str, context, typing: bool = Tru
 
     MAX_TOOL_ROUNDS = 5  # a confused model can't loop forever
 
-    # Owner (Dec 13 2026): free models first; a hard ask (build, fix, plan, strategy, long brief) goes to Sonnet.
-    hard = _hard_ask(user_text)
+    # Owner (Dec 13 2026): free models first; Sonnet only for a hard ask and only when he says "paid".
+    hard = bool(paid) if paid is not None else (_hard_ask(user_text) and os.environ.get("JARVIS_ASK_BEFORE_PAID", "1") == "0")
     chat_model = HARD_CHAT_MODEL if hard else CLAUDE_MODEL
 
     def _call(purpose: str, msgs: list):
@@ -2323,7 +2352,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await hq_core.reply_to(update.message, NON_OWNER_REPLY)
         return
     reply_text = await jarvis_reply(update.effective_chat.id, update.message.text, context)
-    await hq_core.reply_to(update.message, reply_text)      # addressed once, then split (R1)
+    await hq_core.reply_to(update.message, reply_text, **_markup_for(reply_text))      # addressed once, then split (R1)
 
 
 async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2355,7 +2384,76 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     await hq_core.reply_to(update.message, "Heard: " + text[:500])
     reply_text = await jarvis_reply(update.effective_chat.id, text, context)
-    await hq_core.reply_to(update.message, reply_text)      # addressed once, then split (R1)
+    await hq_core.reply_to(update.message, reply_text, **_markup_for(reply_text))      # addressed once, then split (R1)
+
+
+def _markup_for(reply_text) -> dict:
+    return {"reply_markup": paid_buttons()} if isinstance(reply_text, PaidAsk) else {}
+
+
+async def paid_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The owner's answer to "paid AI for this one or not?" (Dec 13 2026)."""
+    q = update.callback_query
+    try:
+        await q.answer()
+    except Exception:
+        pass
+    if not _is_owner(q.from_user.id):
+        return
+    chat_id = q.message.chat_id
+    text = _PAID_PENDING.pop(chat_id, None)
+    if text is None:
+        await hq_core.edit_callback(q, "That question has lapsed. Ask again and I'll check with you.")
+        return
+    paid = q.data == "pa:y"
+    await hq_core.edit_callback(q, "Using Sonnet for this one." if paid else ("Using free models for this one." if hq_open_brain.enabled() else "Using Haiku for this one."))
+    reply_text = await jarvis_reply(chat_id, text, context, paid=paid)
+    await hq_core.send_to(context.bot, chat_id, reply_text)
+
+
+_APPROVAL_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def donna_decision_text(approve: bool, r: dict) -> str:
+    if not approve:
+        return "❌ Rejected. Donna won't use it, and she learns from it."
+    st, err = (r or {}).get("status"), (r or {}).get("error") or ""
+    if st in ("sent", "auto_sent"):
+        return "✅ Approved and out."
+    if st == "approved_waiting":
+        return "✅ Approved. It goes out as soon as " + ("the social accounts are connected." if r.get("kind") == "content_post" else "email sending is connected.")
+    return "✅ Approved, but it couldn't go out: " + (err[:200] or st or "unknown reason")
+
+
+async def donna_decide_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Approve / Reject taps on Donna's videos and emails: she sends them to the owner through this bot (Dec 13 2026)."""
+    q = update.callback_query
+    if not _is_owner(q.from_user.id):
+        try:
+            await q.answer()
+        except Exception:
+            pass
+        return
+    _, d, aid = q.data.split(":", 2)
+    approve = d == "y"
+    if not _APPROVAL_ID.match(aid):
+        msg = "That button is broken: open HQ to decide."
+    else:
+        import hq_railway
+        try:
+            r = await asyncio.to_thread(hq_railway.donna_api, "POST", f"/admin/office/approvals/{aid}/decide", {"approve": approve})
+            msg = donna_decision_text(approve, r)
+        except Exception as e:
+            msg = f"Donna couldn't record that: {str(e)[:200]}"
+    try:
+        await q.answer(hq_core.popup_for(q.from_user.id, msg))
+    except Exception:
+        pass
+    try:
+        await q.edit_message_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await hq_core.send_to(context.bot, q.message.chat_id, msg)
 
 
 def history_text(chat_id: int, limit: int = 50) -> str:
@@ -2831,6 +2929,8 @@ def main() -> None:
             logger.exception("Railway / Donna app commands not loaded")
     app.add_handler(CallbackQueryHandler(build_callback, pattern=r"^build:"))
     app.add_handler(CallbackQueryHandler(approval_callback, pattern=r"^approve:"))
+    app.add_handler(CallbackQueryHandler(paid_callback, pattern=r"^pa:[yn]$"))
+    app.add_handler(CallbackQueryHandler(donna_decide_callback, pattern=r"^dn:[yn]:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
 

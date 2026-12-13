@@ -1,5 +1,6 @@
-"""Owner chat routing (Dec 13 2026, owner's choice): free models first, a hard ask goes straight to Sonnet, and any owner
-message counts as him being around (plain chat used to leave Jarvis in coast mode)."""
+"""Owner chat routing (Dec 13 2026, owner's choice): free models first; on a hard ask Jarvis asks "paid AI or not?" and only
+his "paid" reaches Sonnet; any owner message counts as him being around (plain chat used to leave Jarvis in coast mode);
+Donna's Approve / Reject taps record the decision through her admin API."""
 import asyncio
 import os
 import unittest
@@ -26,7 +27,7 @@ class ChatRouting(unittest.TestCase):
         for t in ["hi", "status please", "how much did we spend today?", "thanks", "what's on my list"]:
             self.assertFalse(h(t), t)
 
-    def _run(self, text):
+    def _run(self, text, paid=None, chat=1):
         b = self.bot
         ctx = mock.MagicMock()
         ctx.bot.send_chat_action = mock.AsyncMock()
@@ -35,10 +36,10 @@ class ChatRouting(unittest.TestCase):
                 mock.patch.object(b, "save_message"), mock.patch.object(b.hq, "hq_enabled", return_value=False), \
                 mock.patch.object(OB, "chat", return_value={"text": "Free answer, sir.", "tool_calls": []}) as free, \
                 mock.patch.object(OB, "memory_facts", return_value=[]), mock.patch.object(OB, "refresh_summary", side_effect=lambda h, prev, save, **k: prev), \
-                mock.patch.object(b, "recall", return_value=[]), mock.patch.object(MT, "metered_create", return_value=resp) as paid:
+                mock.patch.object(b, "recall", return_value=[]), mock.patch.object(MT, "metered_create", return_value=resp) as paid_call:
             with mock.patch.object(b, "JARVIS_OWNER_ID", "1"):
-                out = asyncio.run(b.jarvis_reply(1, text, ctx, typing=False))
-        return out, free, paid
+                out = asyncio.run(b.jarvis_reply(chat, text, ctx, typing=False, paid=paid))
+        return out, free, paid_call
 
     def test_simple_chat_stays_on_free_models(self):
         out, free, paid = self._run("status please")
@@ -46,12 +47,67 @@ class ChatRouting(unittest.TestCase):
         self.assertTrue(free.called)
         paid.assert_not_called()
 
-    def test_hard_ask_goes_to_sonnet_not_free(self):
-        out, free, paid = self._run("fix the website contact form")
+    def test_hard_ask_asks_first_and_spends_nothing(self):
+        out, free, paid = self._run("fix the website contact form", chat=7)
+        self.assertIsInstance(out, self.bot.PaidAsk)
+        self.assertIn("paid", out.lower())
+        free.assert_not_called()
+        paid.assert_not_called()
+        self.assertEqual(self.bot._PAID_PENDING.pop(7), "fix the website contact form")
+        kb = self.bot.paid_buttons().inline_keyboard[0]
+        self.assertEqual([k.callback_data for k in kb], ["pa:y", "pa:n"])
+
+    def test_paid_answer_goes_to_sonnet(self):
+        out, free, paid = self._run("fix the website contact form", paid=True)
         self.assertEqual(out, "Done, sir.")
         free.assert_not_called()
         self.assertEqual(paid.call_args.kwargs["model"], self.bot.HARD_CHAT_MODEL)
         self.assertIn("sonnet", self.bot.HARD_CHAT_MODEL)
+
+    def test_free_answer_stays_free(self):
+        out, free, paid = self._run("fix the website contact form", paid=False)
+        self.assertEqual(out, "Free answer, sir.")
+        paid.assert_not_called()
+
+    def test_typed_answer_resolves_the_question_and_anything_else_lapses_it(self):
+        self.bot._PAID_PENDING[9] = "plan next week"
+        out, free, paid = self._run("Paid", chat=9)
+        self.assertEqual(out, "Done, sir.")
+        self.assertEqual(paid.call_args.kwargs["messages"][-1]["content"], "plan next week")
+        self.assertNotIn(9, self.bot._PAID_PENDING)
+        self.bot._PAID_PENDING[9] = "plan next week"
+        out, free, paid = self._run("status please", chat=9)
+        self.assertEqual(out, "Free answer, sir.")
+        self.assertNotIn(9, self.bot._PAID_PENDING)
+
+    def test_donna_decision_text(self):
+        t = self.bot.donna_decision_text
+        self.assertIn("Rejected", t(False, {}))
+        self.assertIn("social accounts", t(True, {"status": "approved_waiting", "kind": "content_post"}))
+        self.assertIn("email sending", t(True, {"status": "approved_waiting", "kind": "outreach_email"}))
+        self.assertIn("out", t(True, {"status": "sent"}))
+        self.assertIn("Mailing address", t(True, {"status": "failed", "error": "Mailing address missing"}))
+
+    def test_donna_tap_calls_her_decide_endpoint(self):
+        b = self.bot
+        q = mock.MagicMock(data="dn:y:abc-123")
+        q.from_user.id = 1
+        q.message.chat_id = 1
+        q.answer = mock.AsyncMock()
+        q.edit_message_reply_markup = mock.AsyncMock()
+        upd = mock.MagicMock(callback_query=q)
+        ctx = mock.MagicMock()
+        import hq_railway
+        with mock.patch.object(b, "JARVIS_OWNER_ID", "1"), mock.patch.object(b.hq_waterfall, "touch"), \
+                mock.patch.object(hq_railway, "donna_api", return_value={"status": "approved_waiting", "kind": "content_post"}) as api, \
+                mock.patch.object(b.hq_core, "send_to", new=mock.AsyncMock()) as send:
+            asyncio.run(b.donna_decide_callback(upd, ctx))
+            api.assert_called_once_with("POST", "/admin/office/approvals/abc-123/decide", {"approve": True})
+            self.assertIn("social accounts", send.call_args.args[2])
+            q.data = "dn:n:../../admin"
+            api.reset_mock()
+            asyncio.run(b.donna_decide_callback(upd, ctx))
+            api.assert_not_called()
 
     def test_any_owner_message_ends_coast(self):
         with mock.patch.object(self.bot, "JARVIS_OWNER_ID", "1"), mock.patch.object(self.bot.hq_waterfall, "touch") as touch:
