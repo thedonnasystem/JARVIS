@@ -450,6 +450,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
       `AI today: $${(o.spent_today_cents / 100).toFixed(2)} of $${(o.budget_cents / 100).toFixed(2)}.${studio ? ` Content this month: budget $${(studio.content.monthly_cents / 100).toFixed(0)}.` : ''}`,
       ...(await ctx.officeHealthLines()),
       ...(await (async () => { const g = await ctx.officeEmailStats(); return g.claude.sent + g.free.sent ? [`Cold emails: Claude ${g.claude.sent} sent (${(g.claude.reply_rate * 100).toFixed(1)}% replies), free AI ${g.free.sent} sent (${(g.free.reply_rate * 100).toFixed(1)}% replies).`] : []; })()),
+      ...(ctx.mod.studio && ctx.mod.studio.engineLines ? await ctx.mod.studio.engineLines().catch(() => []) : []),
       ...(inbox.length ? ['', 'Open items:', ...inbox.slice(0, 8).map(x => `• ${x.title}`)] : []),
       ...(weekly ? ['', weekly.text] : []),
     ];

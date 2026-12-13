@@ -395,3 +395,21 @@ test('glitch memory: kinds of glitches seen (and the owner\'s visual reasons) be
     assert.ok(glitches.engines.heygen.rate >= 0.6 && glitches.log.length === 2);
   } finally { await t.close(); }
 });
+
+test('best video maker: ranked by the owner\'s approvals, then glitches, engagement, cost; no verdict until 6 decisions; shows in the daily report', async () => {
+  const t = await boot({ COMFYUI_SELFHOST_URL: '' });
+  try {
+    const st = t.api.ctx.store, S = t.api.ctx.mod.studio;
+    const mk = async (engine, decision, extra = {}) => { const p = await st.insert('donna', 'posts', { engine, media_id: 'm', status: 'waiting_approval', est_cost_cents: engine === 'heygen' ? 60 : 240, ...extra }); if (decision) await st.insert('donna', 'approvals', { kind: 'content_post', status: decision, meta: { post_id: p.id } }); return p; };
+    await mk('heygen', 'approved_waiting', { qa: 'clean' }); await mk('omnihuman', 'rejected', { qa: 'flagged' });
+    let b = await S.engineBoard();
+    assert.match(b.verdict, /Not enough of your decisions yet to call it \(2 of 6\)/);
+    await mk('heygen', 'approved', { qa: 'clean' }); await mk('heygen', 'rejected', { qa: 'clean' }); await mk('omnihuman', 'approved', { qa: 'flagged' }); await mk('omnihuman', 'rejected');
+    b = await S.engineBoard();
+    assert.equal(b.engines[0].engine, 'heygen'); assert.equal(b.engines[0].approval_rate, 0.67); assert.equal(b.engines[0].glitch_rate, 0);
+    assert.equal(b.engines[1].glitch_rate, 1); assert.equal(b.engines[0].cost_per_video_cents, 60);
+    assert.match(b.verdict, /^Stick with HeyGen/);
+    const rep = (await t.call('GET', '/admin/office/report')).body.text;
+    assert.match(rep, /Best video maker: Stick with HeyGen/); assert.match(rep, /• OmniHuman[^\n]*approved 1\/3/);
+  } finally { await t.close(); }
+});
