@@ -97,7 +97,14 @@ module.exports = (r, ctx) => {
   async function speak(text, voice) {
     if (voice.provider === 'elevenlabs') {
       const c = await ctx.integrations.connected(OFFICE, 'elevenlabs'); if (!c) throw new Error('ElevenLabs not connected');
-      const res = await fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice.voice_id || c.voice_id)}/with-timestamps?output_format=mp3_44100_128`, { method: 'POST', headers: { 'xi-api-key': c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ text, model_id: 'eleven_multilingual_v2' }) });
+      // Owner (Dec 13 2026): "too robotic, needs to sound natural". Eleven v4 (then v3) are ElevenLabs' most human-sounding models; multilingual v2
+      // stays as the fallback, loosened (lower stability, some style) so it reads less flat. voice.model can pin either.
+      const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice.voice_id || c.voice_id)}/with-timestamps?output_format=mp3_44100_128`;
+      const natural = { stability: 0.5, similarity_boost: 0.75, use_speaker_boost: true };
+      const tries = voice.model === 'eleven_multilingual_v2' ? [] : [{ model_id: 'eleven_v4', voice_settings: natural }, { model_id: 'eleven_v3', voice_settings: natural }];
+      tries.push({ model_id: 'eleven_multilingual_v2', voice_settings: { stability: 0.35, similarity_boost: 0.8, style: 0.4, use_speaker_boost: true } });
+      let res;
+      for (const t of tries) { res = await fetchImpl(url, { method: 'POST', headers: { 'xi-api-key': c.api_key, 'content-type': 'application/json' }, body: JSON.stringify({ text, ...t }) }); if (res.ok) break; }
       if (!res.ok) throw new Error('voice refused ' + res.status);
       const j = await res.json(); const ends = ((j.alignment || {}).character_end_times_seconds) || [];
       return { buf: Buffer.from(j.audio_base64, 'base64'), mime: 'audio/mpeg', seconds: ends.length ? ends[ends.length - 1] : text.split(/\s+/).length / 2.6 };

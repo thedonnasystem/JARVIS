@@ -153,6 +153,9 @@ test('voice options from ElevenLabs, owner picks one, renders use it', async () 
     await t.call('POST', '/admin/studio/posts', { idea: 'after-hours calls' });
     await t.call('POST', '/admin/office/run/renderer');
     assert.ok(t.w.calls.some(c => c.url.includes('text-to-speech/voice_donna/with-timestamps')));
+    const tts = t.w.calls.filter(c => c.url.includes('text-to-speech/voice_donna/with-timestamps')).map(c => JSON.parse(c.opt.body));
+    assert.equal(tts[0].model_id, 'eleven_v4', 'the most natural model first');
+    assert.equal(tts[0].voice_settings.stability, 0.5);
     assert.ok(!t.w.calls.some(c => c.url.endsWith('/fz/tts')), 'paid voice used, not the free one');
     const st = (await t.call('GET', '/admin/studio')).body;
     assert.equal(st.worker.up, true); assert.equal(st.voice_ready, true);
