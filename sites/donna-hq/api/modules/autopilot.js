@@ -70,7 +70,11 @@ module.exports = (r, ctx) => {
   const decideKey = () => L.appKey(ctx.env) || Buffer.from(String(ctx.env.DONNA_ADMIN_TOKEN || 'donna-decide'));
   const decideSig = (id, d) => crypto.createHmac('sha256', decideKey()).update(`decide:${id}:${d}`).digest('hex').slice(0, 32);
   const decideUrl = (id, d) => `${(ctx.env.PUBLIC_URL || 'https://donna-hq-production.up.railway.app').replace(/\/+$/, '')}/api/public/donna/decide?a=${encodeURIComponent(id)}&d=${d}&s=${decideSig(id, d)}`;
-  const decideButtons = id => ({ inline_keyboard: [[{ text: '✅ Approve', url: decideUrl(id, 'y') }, { text: '❌ Reject (say why)', url: decideUrl(id, 'n') }]] });
+  // In-chat buttons once Jarvis says he handles the taps (owner, Dec 13 2026: "do it all in the Jarvis bot"); signed links before that.
+  let inlineButtons = false;
+  const decideButtons = id => (inlineButtons
+    ? { inline_keyboard: [[{ text: '✅ Approve', callback_data: `dn:y:${id}` }, { text: '❌ Reject', callback_data: `dn:n:${id}` }]] }
+    : { inline_keyboard: [[{ text: '✅ Approve', url: decideUrl(id, 'y') }, { text: '❌ Reject (say why)', url: decideUrl(id, 'n') }]] });
   async function tgCall(method, payload) {
     const t = tg(); if (!t) return { ok: false, not_connected: true };
     try {
@@ -88,6 +92,7 @@ module.exports = (r, ctx) => {
     // Owner (Dec 13 2026): every video already made comes to him. Engine test videos become rate-only approvals (never posted),
     // and anything sent with the old tap buttons is sent again with the working ones. Runs once.
     const flags = ((await ctx.officeState()).flags || {});
+    inlineButtons = !!flags.tg_inline;
     if (!flags.tg_backfill_v1) {
       for (const p of await store.find(OFFICE, 'posts', { status: 'test_ready' }, { limit: 50 })) {
         if (!p.media_id || p.approval_id) continue;
@@ -105,7 +110,7 @@ module.exports = (r, ctx) => {
       let res = ctx.media ? await tgCall('sendVideo', { video: ctx.media.publicUrl(a.meta.media_id, 7 * 86400), caption: text, supports_streaming: true, reply_markup: decideButtons(a.id) }) : { ok: false };
       if (!res.ok) res = await tgCall('sendMessage', { text: `${text}\n\nWatch it in HQ > Content.`, reply_markup: decideButtons(a.id), disable_web_page_preview: true });
       if (!res.ok) break;
-      await store.update(OFFICE, 'approvals', a.id, { tg_sent: ctx.now() }); videos++;
+      await store.update(OFFICE, 'approvals', a.id, { tg_sent: ctx.now(), tg_buttons: inlineButtons ? 'inline' : 'link' }); videos++;
     }
     const mail = pending.filter(a => MAIL_KINDS.includes(a.kind));
     if (mail.length && await mailReady()) {
@@ -113,7 +118,7 @@ module.exports = (r, ctx) => {
       for (const a of mail.slice(0, Math.max(0, 10 - sentToday))) {
         const res = await tgCall('sendMessage', { text: L.str(`Donna: email waiting for your OK (tap below, or HQ > Approve)\nTo: ${a.to}${a.business ? ` (${a.business})` : ''}\nSubject: ${a.subject}\n\n${a.body}`, 3800), reply_markup: decideButtons(a.id), disable_web_page_preview: true });
         if (!res.ok) break;
-        await store.update(OFFICE, 'approvals', a.id, { tg_sent: ctx.now() }); emails++;
+        await store.update(OFFICE, 'approvals', a.id, { tg_sent: ctx.now(), tg_buttons: inlineButtons ? 'inline' : 'link' }); emails++;
       }
     }
     return { videos, emails };
@@ -130,6 +135,13 @@ module.exports = (r, ctx) => {
     const note = r.send && r.send.rated_only ? 'Rated. It counts for the video maker that made it; test videos are never posted.' : r.status === 'approved_waiting' ? 'It posts as soon as the social accounts are connected.' : r.status === 'sent' ? 'It’s out.' : `It couldn’t go out yet: ${escH(r.error || r.status)}`;
     return page('Approved', `<h1>✅ Approved.</h1><p>${note}</p><p>You can close this.</p>`);
   }
+  // Jarvis calls this once his bot handles the taps: from then on buttons stay in the chat, and anything still waiting is re-sent once with them.
+  r.post('/admin/office/telegram-buttons', async ({ body }) => {
+    const s0 = await ctx.officeState(); const flags = s0.flags || {}; const on = body.inline !== false;
+    if (on && !flags.tg_inline) for (const a of await store.find(OFFICE, 'approvals', { status: 'pending' }, { limit: 300 })) if (a.tg_sent && a.tg_buttons !== 'inline') await store.update(OFFICE, 'approvals', a.id, { tg_sent: null });
+    await ctx.officeSetState({ flags: { ...flags, tg_inline: on ? (flags.tg_inline || ctx.now()) : null } });
+    return { inline: on };
+  }, 'admin');
   r.get('/public/donna/decide', async ({ query }) => {
     const id = String(query.a || ''), d = query.d === 'y' ? 'y' : 'n';
     if (!id || !L.eq(decideSig(id, d), String(query.s || ''))) throw new L.HttpError(403, 'link invalid');

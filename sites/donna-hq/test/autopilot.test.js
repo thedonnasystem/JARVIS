@@ -310,3 +310,20 @@ test('every video already made reaches the owner once: engine tests become rate-
     assert.equal((await st.get('donna', 'posts', tp.id)).approval_id, ta.id, 'counts on the scoreboard');
   } finally { await t.close(); }
 });
+
+test('once Jarvis handles the taps, buttons stay in the chat and waiting videos are re-sent once with them', async () => {
+  const t = await boot();
+  try {
+    const v = await t.api.ctx.officeQueue('content_post', { to: 'social', subject: 'Hook', body: 'cap', meta: { post_id: 'p1', media_id: 'm1' } });
+    t.setNow('2026-12-09T15:00:00.000Z');
+    await t.api.ctx.mod.autopilot.pushApprovals();
+    const first = JSON.parse(t.w.sent.filter(s => s.url.endsWith('/sendVideo')).pop().opt.body).reply_markup.inline_keyboard[0];
+    assert.ok(first[0].url, 'links before Jarvis is ready');
+    assert.deepEqual((await t.call('POST', '/admin/office/telegram-buttons', { inline: true })).body, { inline: true });
+    assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 1, emails: 0 }, 're-sent once');
+    const again = JSON.parse(t.w.sent.filter(s => s.url.endsWith('/sendVideo')).pop().opt.body).reply_markup.inline_keyboard[0];
+    assert.deepEqual(again.map(b => b.callback_data), [`dn:y:${v.id}`, `dn:n:${v.id}`]);
+    await t.call('POST', '/admin/office/telegram-buttons', { inline: true });
+    assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 0, emails: 0 }, 'Jarvis restarting does not re-send');
+  } finally { await t.close(); }
+});
