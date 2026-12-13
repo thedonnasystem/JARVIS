@@ -2422,6 +2422,8 @@ def donna_decision_text(approve: bool, r: dict) -> str:
     if not approve:
         return "❌ Rejected. Donna won't use it, and she learns from it."
     st, err = (r or {}).get("status"), (r or {}).get("error") or ""
+    if ((r or {}).get("send") or {}).get("rated_only"):
+        return "✅ Rated. It counts for the video maker that made it (test videos are never posted)."
     if st in ("sent", "auto_sent"):
         return "✅ Approved and out."
     if st == "approved_waiting":
@@ -2430,14 +2432,17 @@ def donna_decision_text(approve: bool, r: dict) -> str:
 
 
 _REJECT_PENDING: dict = {}     # chat_id -> Donna approval id waiting for the owner's reason
-REJECT_REASONS = {"voice": "I don't like the voice", "fake": "It looks fake / AI-ish", "hook": "The hook is weak",
+REJECT_REASONS = {"voice": "I don't like the voice", "fake": "It looks fake / AI-ish", "hair": "Her hair looks wrong",
+                  "hands": "Hands or fingers look wrong", "phone": "A phone or object looks wrong", "hook": "The hook is weak",
                   "long": "Too long", "brand": "Off-brand: not how Donna should come across"}
 
 
 def reject_reason_buttons(aid: str) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(label, callback_data=f"dr:{code}:{aid}")] for code, label in
-            (("voice", "🎙 Voice"), ("fake", "🤖 Looks fake"), ("hook", "🪝 Weak hook"), ("long", "⏱ Too long"), ("brand", "🎨 Off-brand"))]
-    return InlineKeyboardMarkup(rows + [[InlineKeyboardButton("Skip reason", callback_data=f"dr:skip:{aid}")]])
+            (("voice", "🎙 Voice"), ("fake", "🤖 Looks fake"), ("hair", "💇 Hair"), ("hands", "✋ Hands / fingers"), ("phone", "📱 Phone / objects"),
+             ("hook", "🪝 Weak hook"), ("long", "⏱ Too long"), ("brand", "🎨 Off-brand"))]
+    pairs = [rows[i] + rows[i + 1] if i + 1 < len(rows) else rows[i] for i in range(0, len(rows), 2)]
+    return InlineKeyboardMarkup(pairs + [[InlineKeyboardButton("✍️ Type my own reason", callback_data=f"dr:own:{aid}"), InlineKeyboardButton("Skip", callback_data=f"dr:skip:{aid}")]])
 
 
 async def donna_reject(aid: str, reason: str) -> str:
@@ -2463,6 +2468,10 @@ async def reject_reason_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
     _, code, aid = q.data.split(":", 2)
     if not _APPROVAL_ID.match(aid):
+        return
+    if code == "own":
+        _REJECT_PENDING[q.message.chat_id] = aid
+        await hq_core.edit_callback(q, "Type the reason in your next message.")
         return
     _REJECT_PENDING.pop(q.message.chat_id, None)
     msg = await donna_reject(aid, REJECT_REASONS.get(code, ""))

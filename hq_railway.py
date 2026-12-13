@@ -222,6 +222,10 @@ async def auto_sync_job(context) -> None:
             logger.info("Donna keys auto-synced")
     except Exception as e:
         logger.warning("Donna key auto-sync failed: %s", e if isinstance(e, RailwayError) else type(e).__name__)
+    try:   # Owner (Dec 13 2026): approve / reject everything inside this chat. Jarvis handles the taps, so Donna switches to in-chat buttons.
+        await asyncio.to_thread(donna_api, "POST", "/admin/office/telegram-buttons", {"inline": True})
+    except Exception as e:
+        logger.warning("could not switch Donna to in-chat buttons: %s", e if isinstance(e, RailwayError) else type(e).__name__)
 
 
 def set_key(name: str, value: str) -> str:

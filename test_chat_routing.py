@@ -86,6 +86,7 @@ class ChatRouting(unittest.TestCase):
         self.assertIn("social accounts", t(True, {"status": "approved_waiting", "kind": "content_post"}))
         self.assertIn("email sending", t(True, {"status": "approved_waiting", "kind": "outreach_email"}))
         self.assertIn("out", t(True, {"status": "sent"}))
+        self.assertIn("Rated", t(True, {"status": "approved", "send": {"ok": True, "rated_only": True}}))
         self.assertIn("Mailing address", t(True, {"status": "failed", "error": "Mailing address missing"}))
 
     def test_donna_tap_calls_her_decide_endpoint(self):
@@ -125,8 +126,8 @@ class ChatRouting(unittest.TestCase):
             asyncio.run(b.donna_decide_callback(upd, mock.MagicMock()))
             api.assert_not_called()                                   # nothing recorded until he says why
             self.assertIn("Why", send.call_args.args[2])
-            codes = [r[0].callback_data for r in send.call_args.kwargs["reply_markup"].inline_keyboard]
-            self.assertIn("dr:voice:ap_X1", codes)
+            codes = [b.callback_data for r in send.call_args.kwargs["reply_markup"].inline_keyboard for b in r]
+            self.assertIn("dr:voice:ap_X1", codes); self.assertIn("dr:hair:ap_X1", codes); self.assertIn("dr:own:ap_X1", codes)
             self.assertEqual(b._REJECT_PENDING[1], "ap_X1")
             q.data = "dr:voice:ap_X1"                                 # a quick reason
             asyncio.run(b.reject_reason_callback(upd, mock.MagicMock()))
