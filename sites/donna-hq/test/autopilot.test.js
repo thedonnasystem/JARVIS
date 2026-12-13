@@ -58,7 +58,7 @@ async function boot(env = {}) {
     const r = await fetch(base + p, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(auth ? { authorization: 'Bearer ' + ADMIN } : {}), ...headers }, body: raw });
     const t = await r.text(); let b; try { b = JSON.parse(t); } catch { b = t; } return { status: r.status, body: b };
   };
-  return { api, w, call, setNow: v => (clock = v), close: () => new Promise(r => server.close(r)) };
+  return { api, w, call, base, setNow: v => (clock = v), close: () => new Promise(r => server.close(r)) };
 }
 
 test('memory: BM25 finds notes by meaning-ish (stems, rare words), pinned rules first', () => {
@@ -266,12 +266,47 @@ test('approvals reach the owner on Telegram: each video with Approve/Reject butt
     assert.equal(b.chat_id, '42');
     assert.match(b.video, /^https:\/\/hq\.test\/api\/public\/media\/m1\?e=\d+&s=[0-9a-f]{32}$/);
     assert.match(b.caption, /missed call is money/);
-    assert.deepEqual(b.reply_markup.inline_keyboard[0].map(x => x.callback_data), [`dn:y:${v.id}`, `dn:n:${v.id}`]);
+    const [yes, no] = b.reply_markup.inline_keyboard[0].map(x => x.url);
+    assert.match(yes, new RegExp(`^https://hq\\.test/api/public/donna/decide\\?a=${v.id}&d=y&s=[0-9a-f]{32}$`));
+    // Reject opens a page that asks why; the reason becomes a rule
+    const pg = await fetch(no.replace('https://hq.test/api', t.base));
+    assert.equal(pg.status, 200); const html = await pg.text(); assert.match(html, /Why are you rejecting it\?/); assert.match(html, /name="reason" value="Her hair looks wrong"/);
+    const forged = await fetch(no.replace('https://hq.test/api', t.base).replace(/s=[0-9a-f]+/, 's=' + '0'.repeat(32)));
+    assert.equal(forged.status, 403, 'a tampered link does nothing');
+    const sig = new URL(no).searchParams.get('s');
+    const post = await fetch(t.base + '/public/donna/decide', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ a: v.id, s: sig, reason: 'Her hair looks wrong', other: 'and the phone has 8 cameras' }) });
+    assert.match(await post.text(), /never repeat: “Her hair looks wrong. and the phone has 8 cameras”/);
+    const ap = (await t.call('GET', '/admin/office/approvals')).body.find(x => x.id === v.id);
+    assert.equal(ap.status, 'rejected');
+    const rule = (await t.api.ctx.store.find('donna', 'brain', { kind: 'rule', pinned: true })).find(r => /8 cameras/.test(r.text));
+    assert.ok(rule, 'the reason is now a pinned rule');
+    assert.match(await (await fetch(yes.replace('https://hq.test/api', t.base))).text(), /Already rejected/);
     assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 0, emails: 0 }, 'nothing sent twice');
     await t.api.ctx.officeSaveSettings({ sender: { name: 'Donna', company: 'Donna.AI', address: 'PO Box 1, Ottawa ON' } });
     assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 0, emails: 1 });
     const mail = JSON.parse(t.w.sent.filter(s => s.url.endsWith('/sendMessage')).pop().opt.body);
     assert.match(mail.text, /To: info@glebe\.example \(Glebe Plumbing\)/);
     assert.ok((await t.api.ctx.mod.autopilot.tick()).approvals, 'runs on the regular tick');
+  } finally { await t.close(); }
+});
+
+test('every video already made reaches the owner once: engine tests become rate-only (approving never posts), old-button messages are re-sent with working buttons', async () => {
+  const t = await boot();
+  try {
+    const st = t.api.ctx.store;
+    const tp = await st.insert('donna', 'posts', { hook: 'Engine test: HeyGen', status: 'test_ready', bakeoff: true, media_id: 'mt1', engine: 'heygen' });
+    await st.insert('donna', 'posts', { hook: 'no video', status: 'test_ready', bakeoff: true });
+    const old = await t.api.ctx.officeQueue('content_post', { to: 'social', subject: 'Old one', body: 'cap', meta: { post_id: 'px', media_id: 'm9' } });
+    await st.update('donna', 'approvals', old.id, { tg_sent: '2026-12-08T10:00:00.000Z' });
+    t.setNow('2026-12-09T15:00:00.000Z');
+    assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 2, emails: 0 });
+    const caps = t.w.sent.filter(s => s.url.endsWith('/sendVideo')).map(s => JSON.parse(s.opt.body).caption);
+    assert.ok(caps.some(c => /engine test video, rate it \(never posted\)/.test(c)));
+    assert.deepEqual(await t.api.ctx.mod.autopilot.pushApprovals(), { videos: 0, emails: 0 }, 'backfill runs once');
+    const [ta] = await st.find('donna', 'approvals', { subject: 'Engine test: HeyGen' });
+    const r = await t.api.ctx.mod.office.decide(ta.id, { approve: true });
+    assert.equal(r.status, 'approved'); assert.equal(r.send.rated_only, true);
+    assert.ok(!t.w.sent.some(s => /graph\.facebook|tiktok|youtube/.test(s.url)), 'nothing posted');
+    assert.equal((await st.get('donna', 'posts', tp.id)).approval_id, ta.id, 'counts on the scoreboard');
   } finally { await t.close(); }
 });

@@ -65,7 +65,12 @@ module.exports = (r, ctx) => {
   // handles the tap and calls /admin/office/approvals/:id/decide. Emails go only once they could really send (mailing
   // address + email connected), up to 10 a day; before that, approving one would only fail. Nothing goes out 22:00-07:00.
   const MAIL_KINDS = ['outreach_email', 'followup_email', 'offer_email', 'reply_email'];
-  const decideButtons = id => ({ inline_keyboard: [[{ text: '✅ Approve', callback_data: `dn:y:${id}` }, { text: '❌ Reject', callback_data: `dn:n:${id}` }]] });
+  // Buttons are signed links to Donna's own page (Dec 13 2026), so they work without anything on Jarvis's side: Approve records it in
+  // one tap; Reject opens a page that asks why (quick reasons or his own words) and Donna turns the reason into a rule.
+  const decideKey = () => L.appKey(ctx.env) || Buffer.from(String(ctx.env.DONNA_ADMIN_TOKEN || 'donna-decide'));
+  const decideSig = (id, d) => crypto.createHmac('sha256', decideKey()).update(`decide:${id}:${d}`).digest('hex').slice(0, 32);
+  const decideUrl = (id, d) => `${(ctx.env.PUBLIC_URL || 'https://donna-hq-production.up.railway.app').replace(/\/+$/, '')}/api/public/donna/decide?a=${encodeURIComponent(id)}&d=${d}&s=${decideSig(id, d)}`;
+  const decideButtons = id => ({ inline_keyboard: [[{ text: '✅ Approve', url: decideUrl(id, 'y') }, { text: '❌ Reject (say why)', url: decideUrl(id, 'n') }]] });
   async function tgCall(method, payload) {
     const t = tg(); if (!t) return { ok: false, not_connected: true };
     try {
@@ -80,11 +85,23 @@ module.exports = (r, ctx) => {
   async function pushApprovals() {
     if (!tg()) return { skipped: 'Telegram not set' };
     const hm = L.localParts(ctx.now()).hm; if (hm >= '22:00' || hm < '07:00') return { held: 'night' };
+    // Owner (Dec 13 2026): every video already made comes to him. Engine test videos become rate-only approvals (never posted),
+    // and anything sent with the old tap buttons is sent again with the working ones. Runs once.
+    const flags = ((await ctx.officeState()).flags || {});
+    if (!flags.tg_backfill_v1) {
+      for (const p of await store.find(OFFICE, 'posts', { status: 'test_ready' }, { limit: 50 })) {
+        if (!p.media_id || p.approval_id) continue;
+        const a = await store.insert(OFFICE, 'approvals', { kind: 'content_post', label: 'Engine test video', to: 'rating only', subject: L.str(p.hook, 200), body: 'Engine test: rate it. Approving never posts it; it tells Donna which video maker you like.', contact_id: null, business: null, meta: { post_id: p.id, media_id: p.media_id, test: true }, status: 'pending' });
+        await store.update(OFFICE, 'posts', p.id, { approval_id: a.id });
+      }
+      for (const a of await store.find(OFFICE, 'approvals', { status: 'pending', kind: 'content_post' }, { limit: 300 })) if (a.tg_sent) await store.update(OFFICE, 'approvals', a.id, { tg_sent: null });
+      await ctx.officeSetState({ flags: { ...flags, tg_backfill_v1: ctx.now() } });
+    }
     const pending = (await store.find(OFFICE, 'approvals', { status: 'pending' }, { limit: 300 })).filter(a => !a.tg_sent);
     let videos = 0, emails = 0;
-    for (const a of pending.filter(a => a.kind === 'content_post' && a.meta && a.meta.media_id).slice(0, 5)) {
+    for (const a of pending.filter(a => a.kind === 'content_post' && a.meta && a.meta.media_id).slice(0, 12)) {
       const flag = a.meta.qa === 'flagged' ? `\n⚠️ My check still found: ${(a.meta.qa_problems || []).join('; ')}` : '';
-      const text = L.str(`Donna: video waiting for your OK (tap below, or HQ > Content)${flag}\n\n${a.subject || ''}\n\n${a.body || ''}`, 1000);
+      const text = L.str(`Donna: ${a.meta.test ? 'engine test video, rate it (never posted)' : 'video waiting for your OK'}${flag}\n\n${a.subject || ''}\n\n${a.body || ''}`, 1000);
       let res = ctx.media ? await tgCall('sendVideo', { video: ctx.media.publicUrl(a.meta.media_id, 7 * 86400), caption: text, supports_streaming: true, reply_markup: decideButtons(a.id) }) : { ok: false };
       if (!res.ok) res = await tgCall('sendMessage', { text: `${text}\n\nWatch it in HQ > Content.`, reply_markup: decideButtons(a.id), disable_web_page_preview: true });
       if (!res.ok) break;
@@ -101,6 +118,31 @@ module.exports = (r, ctx) => {
     }
     return { videos, emails };
   }
+
+  const page = (title, body) => ({ __raw: true, body: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font:17px/1.4 system-ui,sans-serif;background:#0f0f10;color:#f4f1ea;margin:0;padding:28px 18px;max-width:520px}h1{font-size:22px}button,.q{display:block;width:100%;margin:8px 0;padding:14px;border-radius:12px;border:1px solid #c9a24a;background:#1b1b1d;color:#f4f1ea;font-size:16px;text-align:left}textarea{width:100%;box-sizing:border-box;min-height:90px;border-radius:12px;padding:12px;font-size:16px;background:#1b1b1d;color:#f4f1ea;border:1px solid #444}.go{background:#c9a24a;color:#111;text-align:center;font-weight:600}</style>${body}`, headers: { 'content-type': 'text/html; charset=utf-8' } });
+  const escH = x => String(x || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const QUICK = [['Voice', "I don't like the voice"], ['Looks fake', 'It looks fake / AI-ish'], ['Hair', 'Her hair looks wrong'], ['Hands / fingers', 'Hands or fingers look wrong'], ['Phone / objects', 'A phone or object looks wrong'], ['Weak hook', 'The hook is weak'], ['Too long', 'Too long'], ['Off-brand', 'Off-brand: not how Donna should come across']];
+  async function decided(id, approve, feedback) {
+    const a = await store.get(OFFICE, 'approvals', id); if (!a) return page('Not found', '<h1>That item is gone.</h1>');
+    if (!['pending', 'failed'].includes(a.status)) return page('Already done', `<h1>Already ${escH(a.status.replace('_', ' '))}.</h1><p>${escH(a.subject)}</p>`);
+    const r = await office().decide(id, { approve, feedback });
+    if (!approve) return page('Rejected', `<h1>❌ Rejected.</h1>${feedback ? `<p>Donna will never repeat: “${escH(feedback)}”</p>` : ''}<p>You can close this.</p>`);
+    const note = r.send && r.send.rated_only ? 'Rated. It counts for the video maker that made it; test videos are never posted.' : r.status === 'approved_waiting' ? 'It posts as soon as the social accounts are connected.' : r.status === 'sent' ? 'It’s out.' : `It couldn’t go out yet: ${escH(r.error || r.status)}`;
+    return page('Approved', `<h1>✅ Approved.</h1><p>${note}</p><p>You can close this.</p>`);
+  }
+  r.get('/public/donna/decide', async ({ query }) => {
+    const id = String(query.a || ''), d = query.d === 'y' ? 'y' : 'n';
+    if (!id || !L.eq(decideSig(id, d), String(query.s || ''))) throw new L.HttpError(403, 'link invalid');
+    if (d === 'y') return decided(id, true, '');
+    const a = await store.get(OFFICE, 'approvals', id); if (!a) return page('Not found', '<h1>That item is gone.</h1>');
+    if (a.status !== 'pending') return page('Already done', `<h1>Already ${escH(a.status.replace('_', ' '))}.</h1>`);
+    return page('Why reject?', `<h1>Why are you rejecting it?</h1><p>${escH(a.subject)}</p><form method="post"><input type="hidden" name="a" value="${escH(id)}"><input type="hidden" name="s" value="${escH(query.s)}">${QUICK.map(([l, v]) => `<button class="q" name="reason" value="${escH(v)}">${escH(l)}</button>`).join('')}<textarea name="other" placeholder="Or say it in your own words"></textarea><button class="go" name="reason" value="">Reject</button></form>`);
+  }, 'public');
+  r.post('/public/donna/decide', async ({ body }) => {
+    const id = String(body.a || '');
+    if (!id || !L.eq(decideSig(id, 'n'), String(body.s || ''))) throw new L.HttpError(403, 'link invalid');
+    return decided(id, false, L.str([body.reason, body.other].filter(x => x && String(x).trim()).join('. '), 1000));
+  }, 'public');
 
   // ---- prospects by name -------------------------------------------------------------------------------------------
   async function findProspect(name) {

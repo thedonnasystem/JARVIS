@@ -140,6 +140,10 @@ module.exports = (r, ctx) => {
   function unsubOk(contactId, sig) { const want = new URL(unsubLink(contactId)).searchParams.get('s'); return L.eq(want, String(sig || '')); }
 
   async function send(a, auto = false) {
+    if (a.kind === 'content_post' && a.meta && a.meta.test) {   // an engine test video: the owner rates it, it is never posted
+      await store.update(OFFICE, 'approvals', a.id, { status: 'approved', note: 'rated only: engine test videos are never posted' });
+      return { ok: true, rated_only: true };
+    }
     if (a.kind === 'content_post') {
       const res = await ctx.publishContent(a);
       if (!res.ok) return fail(a, res.error, res.not_connected ? 'approved_waiting' : 'failed');
