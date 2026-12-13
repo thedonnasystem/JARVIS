@@ -46,6 +46,7 @@ import hq_llm
 import hq_open_brain
 import hq_web
 import hq_waterfall
+import hq_repo
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.ext import (
@@ -2369,6 +2370,30 @@ def history_text(chat_id: int, limit: int = 50) -> str:
     return "\n\n".join(out) or "No saved messages yet."
 
 
+async def merge_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/merge <pr number>: ship a pull request Jarvis opened, only once every check passed (owner only)."""
+    if not _is_owner(update.effective_user.id):
+        return
+    arg = (context.args or [""])[0].lstrip("#")
+    if not arg.isdigit():
+        await hq_core.reply_to(update.message, "Send /merge <pull request number>, e.g. /merge 73.")
+        return
+    if not hq_repo.enabled():
+        await hq_core.reply_to(update.message, "I can't merge yet: I need a GitHub token (GITHUB_TOKEN) on my server.")
+        return
+    try:
+        await hq_core.reply_to(update.message, await asyncio.to_thread(hq_repo.merge, int(arg)))
+    except Exception as e:
+        await hq_core.reply_to(update.message, f"Not merged: {e if isinstance(e, hq_repo.RepoError) else type(e).__name__}")
+
+
+async def deploys_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_owner(update.effective_user.id):
+        return
+    import hq_railway
+    await hq_core.reply_to(update.message, await asyncio.to_thread(hq_railway.deploy_status))
+
+
 async def history_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_owner(update.effective_user.id):
         return
@@ -2416,6 +2441,17 @@ async def build(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
     build_sessions[chat_id] = {"status": "planning", "task": task_text, "session_id": None}
+    # Builder pipeline (Dec 13 2026): a task about Jarvis, Donna or the website works on a fresh copy of that codebase and ends in a pull request.
+    key = hq_repo.target_for(task_text) if hq_repo.enabled() else None
+    if key:
+        try:
+            build_sessions[chat_id]["repo"] = await asyncio.to_thread(hq_repo.prepare, key, task_text, WORKSPACE_DIR)
+            r = build_sessions[chat_id]["repo"]
+            await hq_core.reply_to(update.message, f"Working on a fresh copy of {r['label']} (branch {r['branch']}). When it's built I'll open a pull request; nothing goes live until you /merge it.")
+        except Exception as e:
+            build_sessions.pop(chat_id, None)
+            await hq_core.reply_to(update.message, f"I couldn't get a copy of the code: {e if isinstance(e, hq_repo.RepoError) else type(e).__name__}")
+            return
 
     await hq_core.reply_to(update.message, 
         "🔎 Looking into it - I'll only plan for now, no changes yet..."
@@ -2431,6 +2467,21 @@ async def cancel_build(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await hq_core.reply_to(update.message, "Okay, stopped.")
     else:
         await hq_core.reply_to(update.message, "Nothing is running right now.")
+
+
+def _build_dir(chat_id: int) -> Path:
+    r = (build_sessions.get(chat_id) or {}).get("repo")
+    return Path(r["path"]) if r else WORKSPACE_DIR
+
+
+def _repo_brief(chat_id: int) -> str:
+    r = (build_sessions.get(chat_id) or {}).get("repo")
+    if not r:
+        return ""
+    return (f"\n\nThis is the LIVE codebase of {r['label']} (git branch {r['branch']}, cut from {r['base']}, which deploys to production when merged). "
+            f"Its code is under {r['path']}/{r['dir']}. Make the smallest change that does the job, follow the code's existing style, add or update "
+            "tests next to the code you change, and run the project's existing tests before you finish (say which you ran and the result). "
+            "Never commit, push or touch git: I do that after you finish.")
 
 
 async def run_plan_phase(
@@ -2449,22 +2500,23 @@ async def run_plan_phase(
         await hq_core.send_to(context.bot, chat_id, hq_meter.status_reply(e))
         return
 
+    bdir = _build_dir(chat_id)
     plan_prompt = (
         f"{task_text}\n\n"
-        f"Your workspace is {WORKSPACE_DIR} - explore it as needed. When you "
+        f"Your workspace is {bdir} - explore it as needed. When you "
         f"describe files you'd create or change, always give the full path "
-        f"starting with {WORKSPACE_DIR} (e.g. {WORKSPACE_DIR}/hello.py), never "
+        f"starting with {bdir} (e.g. {bdir}/hello.py), never "
         "a bare filename or a path outside this directory. Propose a concrete, "
         "specific plan for how you'd build this. Do not write or edit any "
         "files or run any commands yet - just explain what you'd create or "
-        "change, and why."
+        "change, and why." + _repo_brief(chat_id)
     )
 
     try:
         async for message in query(
             prompt=plan_prompt,
             options=ClaudeAgentOptions(
-                cwd=str(WORKSPACE_DIR),
+                cwd=str(bdir),
                 permission_mode="plan",
                 allowed_tools=["Read", "Grep", "Glob", "WebSearch", "WebFetch"],
                 disallowed_tools=["Write", "Edit", "Bash", "NotebookEdit", "AskUserQuestion", "Read(//proc/**)", "Read(**/.env*)"],
@@ -2583,11 +2635,12 @@ async def run_build_phase(
         build_sessions.pop(chat_id, None)
         await update_status(hq_meter.status_reply(e))
         return
+    bdir = _build_dir(chat_id)
     build_prompt = (
         "Go ahead and build the plan you just proposed. Create and edit every "
         f"file using its full absolute path starting with exactly "
-        f"{WORKSPACE_DIR} (e.g. {WORKSPACE_DIR}/hello.py) - never a bare "
-        "relative filename, and never a path outside this directory."
+        f"{bdir} (e.g. {bdir}/hello.py) - never a bare "
+        "relative filename, and never a path outside this directory." + _repo_brief(chat_id)
     )
 
     WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
@@ -2603,7 +2656,7 @@ async def run_build_phase(
     try:
         async with ClaudeSDKClient(
             options=ClaudeAgentOptions(
-                cwd=str(WORKSPACE_DIR),
+                cwd=str(bdir),
                 resume=state["session_id"],
                 permission_mode="default",
                 disallowed_tools=["AskUserQuestion"],
@@ -2685,6 +2738,18 @@ async def run_build_phase(
         f"⚠️ Finished with an error ({result_summary.subtype if result_summary else 'unknown'}), "
         "but some files did change:"
     )
+    repo = state.get("repo")
+    if repo:
+        try:
+            pr = await asyncio.to_thread(hq_repo.finish, repo, str(state.get("task", "")), final_text or files_list)
+        except Exception as e:
+            pr, err = None, (e if isinstance(e, hq_repo.RepoError) else type(e).__name__)
+            await update_status(f"{status_prefix}\n\nThe code changed, but I couldn't open the pull request: {err}. The changes stay on branch {repo['branch']} in my workspace.")
+            return
+        if pr:
+            await update_status(f"{status_prefix}\n\nPull request #{pr['number']} for {repo['label']}: {pr['url']}\n{len(pr['files'])} file(s) changed. Cost: {cost}\n\n"
+                                f"Its checks are running now. Send /merge {pr['number']} to ship it once they pass (I refuse while any check fails).")
+            return
     await update_status(
         f"{status_prefix}\n\nChanges in {WORKSPACE_DIR}:\n{files_list}\n\nCost: {cost}\n\n"
         "Review it and commit/push yourself when you're happy with it."
@@ -2753,6 +2818,8 @@ def main() -> None:
     app.add_handler(CommandHandler("build", build))
     app.add_handler(CommandHandler("cancelbuild", cancel_build))
     app.add_handler(CommandHandler("history", history_cmd))
+    app.add_handler(CommandHandler("merge", merge_cmd))
+    app.add_handler(CommandHandler("deploys", deploys_cmd))
     app.add_handler(CommandHandler("connectcalendar", connect_calendar))
     if hq.hq_enabled():
         hq_commands.register(app, CommandHandler, CallbackQueryHandler)

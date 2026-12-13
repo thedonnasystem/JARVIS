@@ -100,6 +100,27 @@ def check_token(token: str) -> str:
     return name
 
 
+# Read-only deploy status for /deploys (Dec 13 2026): the services Jarvis's builder can change.
+DEPLOY_WATCH = {"Jarvis": "354cdea5-2dc7-4a7c-8c2b-e9d3d759f690", "Donna's office": SERVICES["donna-hq"]["service"]}
+
+
+def deploy_status() -> str:
+    lines = []
+    for label, sid in DEPLOY_WATCH.items():
+        try:
+            d = _gql("query($sid: String!) { deployments(first: 1, input: {serviceId: $sid}) { edges { node { status createdAt meta } } } }", {"sid": sid})
+            edges = ((d.get("deployments") or {}).get("edges") or [])
+            if not edges:
+                lines.append(f"{label}: no deploys found")
+                continue
+            n = edges[0]["node"]
+            msg = str((n.get("meta") or {}).get("commitMessage") or "").split("\n")[0][:70]
+            lines.append(f"{label}: {n.get('status', '?')} ({str(n.get('createdAt', ''))[:16].replace('T', ' ')} UTC){' - ' + msg if msg else ''}")
+        except Exception as e:
+            lines.append(f"{label}: couldn't check ({e if isinstance(e, RailwayError) else type(e).__name__})")
+    return "\n".join(lines)
+
+
 def set_vars(service: str, values: dict) -> None:
     s = SERVICES[service]
     for k in values:
