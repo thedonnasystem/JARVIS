@@ -64,7 +64,7 @@ module.exports = (r, ctx) => {
     if (dup) return { skipped: 'already queued or called for this listing', id: dup.id };
     const st = await settings(); const asking = L.num(b.asking, 0), arv = L.num(b.arv, 0);
     if (asking && arv && asking > arv * st.max_asking_ratio) return { skipped: `no room: asking ${Math.round(asking / arv * 100)}% of ARV (limit ${Math.round(st.max_asking_ratio * 100)}%)` };
-    return store.insert(T, 'seller_calls', { phone, address, listing_url, source: L.str(b.source, 60) || null, asking: L.num(b.asking, 0) || null, arv: L.num(b.arv, 0) || null, repairs: L.num(b.repairs, 0) || 0, fee: L.num(b.fee, 0) || null, status: 'queued', attempts: 0, next_at: ctx.now(), created_at: ctx.now() });
+    return store.insert(T, 'seller_calls', { phone, address, listing_url, source: L.str(b.source, 60) || null, description: L.str(b.description, 2000) || null, city: L.str(b.city, 80) || null, province: L.str(b.province, 40) || null, type: L.str(b.type, 40) || null, beds: b.beds || null, baths: b.baths || null, sqft: b.sqft || null, lot: L.str(b.lot, 60) || null, floors: b.floors || null, asking: L.num(b.asking, 0) || null, arv: L.num(b.arv, 0) || null, repairs: L.num(b.repairs, 0) || 0, fee: L.num(b.fee, 0) || null, status: 'queued', attempts: 0, next_at: ctx.now(), created_at: ctx.now() });
   }
 
   // The Twilio number goes into ElevenLabs once, server-side (the keys never leave the server).
@@ -126,6 +126,7 @@ module.exports = (r, ctx) => {
       result.callback_time ? `✅ Call them back: ${result.callback_time} at ${c.phone}` : `Their number: ${c.phone}`,
       c.listing_url ? `Listing: ${c.listing_url}` : null,
     ].filter(Boolean);
+    if (c.research_id && ctx.reResearchLines) { const x = await store.get(T, 'deal_research', c.research_id); if (x) lines.push('', ...ctx.reResearchLines(x)); }
     if (ctx.officeTelegram) await ctx.officeTelegram('sendMessage', { text: lines.join('\n'), disable_web_page_preview: true });
     return { done: c.id };
   }
@@ -226,6 +227,15 @@ module.exports = (r, ctx) => {
         .sort((a, b) => spread(b) - spread(a));
       for (const c of due) {
         if (await isDnc(c.phone)) { await store.update(T, 'seller_calls', c.id, { status: 'skipped_dnc' }); continue; }
+        // Market research first (owner, Dec 13 2026): every call goes out with a researched value and repairs behind it.
+        if (!c.research_id && ctx.reResearch && !c.inbound && await ctx.integrations.connected(T, 'anthropic')) {
+          try {
+            const x = await ctx.reResearch({ address: c.address, asking: c.asking, listing_url: c.listing_url, description: c.description, city: c.city, province: c.province, type: c.type, beds: c.beds, baths: c.baths, sqft: c.sqft, lot: c.lot, floors: c.floors });
+            const patch = { research_id: x.id, arv: c.arv || x.arv, repairs: c.repairs || x.repairs_estimate || 0 };
+            await store.update(T, 'seller_calls', c.id, patch); Object.assign(c, patch);
+            if (c.asking && c.asking > c.arv * s.max_asking_ratio) { await store.update(T, 'seller_calls', c.id, { status: 'skipped_no_room' }); out.researched = (out.researched || 0) + 1; continue; }
+          } catch (e) { out.research_error = L.str(e.message, 160); continue; }
+        }
         return { ...out, ...(await place(c)) };
       }
       return { ...out, idle: true };
