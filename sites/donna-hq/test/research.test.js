@@ -44,7 +44,6 @@ test('always a number: a second pass when the first comes back empty; links requ
     assert.ok(t.aiBodies[0].tools.some(tl => tl.name === 'web_search'), 'searches the web');
     assert.equal(t.aiBodies[0].model, 'claude-haiku-5-5', 'cheap by default'); assert.equal(t.aiBodies[0].tools.find(tl => tl.name === 'web_search').max_uses, 3); assert.match(t.aiBodies[0].system, /MUST always return a number/);
     assert.match(t.aiBodies[0].messages[0].content, /lot: 0\.5 acre/); assert.match(t.aiBodies[0].messages[0].content, /floors: 2/);
-    void 0;
     let sc = (await t.call('POST', `/admin/re/research/${x.id}/verify`, { sold_value: 400000 })).body;
     assert.equal(sc.checked, 1); assert.equal(sc.typical_miss_pct, 2.5); assert.equal(sc.proven, false); assert.equal(sc.needed, 9);
   } finally { await t.close(); }
