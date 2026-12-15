@@ -376,12 +376,12 @@
     {
      "n": "Won, intake, referral intro, lost",
      "what": "Close a deal, onboard the client, ask for an intro, log a loss",
-     "cmd": "/donna won \u00b7 intake \u00b7 intro \u00b7 lost"
+     "cmd": "/donna won · intake · intro · lost"
     },
     {
      "n": "A phone agent per client",
      "what": "Creates the client's Retell agent; pause, resume or cancel when they stop paying",
-     "cmd": "/donna agent \u00b7 /donna client"
+     "cmd": "/donna agent · /donna client"
     },
     {
      "n": "Monthly client reports",
@@ -469,5 +469,52 @@
     "Solve Mikey's landline"
    ]
   }
+ },
+ "hvac": {
+  "slug": "hvac",
+  "kind": "client",
+  "brand": {
+   "name": "Capital Comfort Heating & Cooling",
+   "short": "CC",
+   "owner": "Dave"
+  },
+  "forecast": 40000,
+  "modules": [
+   "leads",
+   "campaigns",
+   "chatbot",
+   "speed"
+  ],
+  "services": [
+   {
+    "n": "Furnace repair",
+    "p": 450
+   },
+   {
+    "n": "Furnace replacement",
+    "p": 6500
+   },
+   {
+    "n": "AC install",
+    "p": 5800
+   },
+   {
+    "n": "Heat pump install",
+    "p": 9500
+   },
+   {
+    "n": "Maintenance tune-up",
+    "p": 180
+   }
+  ],
+  "outcomes": [
+   "Booked",
+   "Booked",
+   "Booked",
+   "Quote request",
+   "Quote request",
+   "Question answered",
+   "Message taken"
+  ]
  }
 }
