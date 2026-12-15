@@ -142,7 +142,7 @@ module.exports = (r, ctx) => {
     const doneToday = all.filter(x => x.research && String(x.research.at || '').slice(0, 10) === day).length;
     if (doneToday >= st.research_daily) return { idle: `daily cap reached (${doneToday})` };
     const next = all.filter(x => !x.research && !(x.research_failed_at && x.research_failed_at.slice(0, 10) === day))
-      .sort((a, b) => (a.status !== 'OPPORTUNITY') - (b.status !== 'OPPORTUNITY') || (!a.phone) - (!b.phone) || (a.rank || 0) - (b.rank || 0))[0];
+      .sort((a, b) => (a.status !== 'INBOUND') - (b.status !== 'INBOUND') || (a.status !== 'OPPORTUNITY') - (b.status !== 'OPPORTUNITY') || (!a.phone) - (!b.phone) || (a.rank || 0) - (b.rank || 0))[0];
     if (!next) return { idle: 'nothing queued' };
     let res;
     try { res = await research({ ...next, mode: st.mode }); }

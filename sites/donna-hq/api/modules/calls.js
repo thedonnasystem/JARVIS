@@ -58,13 +58,14 @@ module.exports = (r, ctx) => {
   async function queue(b) {
     const phone = e164(b.phone); if (!phone) throw L.bad('phone must be a 10-digit Canadian number');
     const address = L.str(b.address, 200); if (!address) throw L.bad('address is required (Mike says it in the opener)');
-    const listing_url = L.str(b.listing_url, 500); if (!/^https?:\/\//i.test(listing_url || '')) throw L.bad('listing_url is required: Mike only calls people about their own active listing');
+    const form = !!(b.inbound_form && b.consent === true);   // the seller asked us to call (express consent on our form)
+    const listing_url = L.str(b.listing_url, 500) || ''; if (!form && !/^https?:\/\//i.test(listing_url)) throw L.bad('listing_url is required: Mike only calls people about their own active listing (or sellers who asked us to call)');
     if (await isDnc(phone)) return { skipped: 'on the do-not-call list' };
-    const dup = (await store.find(T, 'seller_calls', { phone }, { limit: 50 })).find(c => c.listing_url === listing_url || c.address.toLowerCase() === address.toLowerCase());
+    const dup = (await store.find(T, 'seller_calls', { phone }, { limit: 50 })).find(c => (listing_url && c.listing_url === listing_url) || c.address.toLowerCase() === address.toLowerCase());
     if (dup) return { skipped: 'already queued or called for this listing', id: dup.id };
     const st = await settings(); const asking = L.num(b.asking, 0), arv = L.num(b.arv, 0);
     if (asking && arv && asking > arv * st.max_asking_ratio) return { skipped: `no room: asking ${Math.round(asking / arv * 100)}% of ARV (limit ${Math.round(st.max_asking_ratio * 100)}%)` };
-    return store.insert(T, 'seller_calls', { phone, address, listing_url, source: L.str(b.source, 60) || null, description: L.str(b.description, 2000) || null, city: L.str(b.city, 80) || null, province: L.str(b.province, 40) || null, type: L.str(b.type, 40) || null, beds: b.beds || null, baths: b.baths || null, sqft: b.sqft || null, lot: L.str(b.lot, 60) || null, floors: b.floors || null, asking: L.num(b.asking, 0) || null, arv: L.num(b.arv, 0) || null, repairs: L.num(b.repairs, 0) || 0, fee: L.num(b.fee, 0) || null, status: 'queued', attempts: 0, next_at: ctx.now(), created_at: ctx.now() });
+    return store.insert(T, 'seller_calls', { phone, address, listing_url, inbound_form: form || undefined, consent_at: form ? ctx.now() : undefined, source: L.str(b.source, 60) || null, description: L.str(b.description, 2000) || null, city: L.str(b.city, 80) || null, province: L.str(b.province, 40) || null, type: L.str(b.type, 40) || null, beds: b.beds || null, baths: b.baths || null, sqft: b.sqft || null, lot: L.str(b.lot, 60) || null, floors: b.floors || null, asking: L.num(b.asking, 0) || null, arv: L.num(b.arv, 0) || null, repairs: L.num(b.repairs, 0) || 0, fee: L.num(b.fee, 0) || null, status: 'queued', attempts: 0, next_at: ctx.now(), created_at: ctx.now() });
   }
 
   // The Twilio number goes into ElevenLabs once, server-side (the keys never leave the server).
@@ -77,9 +78,16 @@ module.exports = (r, ctx) => {
 
   async function place(c) {
     const pn = await phoneNumberId(); if (!pn) return { held: 'Twilio number or ElevenLabs key not set' };
+    // A seller who filled in our form gets the callback opener the owner approved (not "your property listed for sale").
+    let override = {};
+    if (c.inbound_form) {
+      const ss = ctx.sellerSettings ? await ctx.sellerSettings() : null;
+      if (!ss || !ss.form_opener_ok) return { held: 'callback opener not approved yet' };
+      override = { conversation_config_override: { agent: { first_message: ss.form_opener.replace('{address}', c.address) } } };
+    }
     try {
       const b = await j(await fetchImpl(`${EL}/twilio/outbound-call`, { method: 'POST', headers: { 'xi-api-key': key(), 'content-type': 'application/json' },
-        body: JSON.stringify({ agent_id: agentId(), agent_phone_number_id: pn, to_number: c.phone, conversation_initiation_client_data: { dynamic_variables: { address: c.address } } }) }));
+        body: JSON.stringify({ agent_id: agentId(), agent_phone_number_id: pn, to_number: c.phone, conversation_initiation_client_data: { dynamic_variables: { address: c.address }, ...override } }) }));
       await store.update(T, 'seller_calls', c.id, { status: 'calling', conversation_id: b.conversation_id || null, call_sid: b.callSid || b.call_sid || null, attempts: (c.attempts || 0) + 1, called_at: ctx.now() });
       return { calling: c.id };
     } catch (e) {
@@ -134,11 +142,21 @@ module.exports = (r, ctx) => {
   // ---- texts (Twilio) ------------------------------------------------------------------------------------------------
   const twAuth = tw => 'Basic ' + Buffer.from(`${tw.sid}:${tw.token}`).toString('base64');
   async function textSeller(c) {
+    const st = await settings();
+    if (c.inbound_form) {   // form sellers get the approved form text, never the "listed for sale" one
+      const ss = ctx.sellerSettings ? await ctx.sellerSettings() : null;
+      if (!ss || !ss.confirm_text_ok) return { text_held: 'form text not approved yet' };
+      return sendText(c.phone, ss.confirm_text.replace('{name}', 'there').replace('{address}', c.address));
+    }
+    return sendText(c.phone, st.text_template.replace('{address}', c.address));
+  }
+  async function sendText(phone, raw) {
     const tw = twilio(); const st = await settings();
     if (!tw) return { text_held: 'no Twilio number' };
     if (!st.mailing_address) { if (ctx.notify) await ctx.notify('alert', 'Seller texts are on hold', 'Texts need a mailing address (P.O. box) by law (CASL). Add it and they start.', { key: 'calls-no-address' }); return { text_held: 'no mailing address (CASL)' }; }
-    if (await isDnc(c.phone)) return { text_held: 'do-not-call' };
-    const body = st.text_template.replace('{address}', c.address).replace('{mailing_address}', st.mailing_address);
+    if (await isDnc(phone)) return { text_held: 'do-not-call' };
+    const c = { phone };
+    const body = raw.replace('{mailing_address}', st.mailing_address);
     try {
       await j(await fetchImpl(`https://api.twilio.com/2010-04-01/Accounts/${tw.sid}/Messages.json`, { method: 'POST', headers: { authorization: twAuth(tw), 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ To: c.phone, From: tw.from, Body: body }) }));
       return { texted_at: ctx.now() };
@@ -227,6 +245,7 @@ module.exports = (r, ctx) => {
         .sort((a, b) => spread(b) - spread(a));
       for (const c of due) {
         if (await isDnc(c.phone)) { await store.update(T, 'seller_calls', c.id, { status: 'skipped_dnc' }); continue; }
+        if (c.inbound_form && !(ctx.sellerSettings && (await ctx.sellerSettings()).form_opener_ok)) { out.held_form = (out.held_form || 0) + 1; continue; }   // waits for the owner's OK on the opener
         // Market research first (owner, Dec 13 2026): every call goes out with a researched value and repairs behind it.
         if (!c.research_id && ctx.reResearch && !c.inbound && await ctx.integrations.connected(T, 'anthropic')) {
           try {
@@ -248,6 +267,6 @@ module.exports = (r, ctx) => {
   r.patch('/admin/calls/settings', async ({ body }) => saveSettings(L.pick(body || {}, ['on', 'daily_cap', 'fee', 'max_asking_ratio', 'mailing_address', 'text_template', 'inbound_known', 'inbound_unknown'])), 'admin');
   r.get('/admin/calls/status', async () => ({ twilio: !!twilio(), elevenlabs: !!key(), agent: agentId(), phone_imported: !!(await settings()).phone_number_id, ...(await settings()) }), 'admin');
 
-  ctx.queueSellerCall = queue;
+  ctx.queueSellerCall = queue; ctx.sellerText = sendText;
   return { tick, queue, finish, settings, inHours, tzOf, setup, inbound, hookToken };
 };
