@@ -193,3 +193,23 @@ class ChatRouting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class BeatFinderRouting(unittest.TestCase):
+    def test_beat_messages_go_to_the_label(self):
+        """Owner (Dec 14 2026): 'beat: ...' goes to the B2B Records beat finder, never to the paid brain."""
+        import bot
+        import hq_railway
+        seen = {}
+
+        def fake(method, path, body=None):
+            seen.update(method=method, path=path, body=body)
+            return {"reply": "Try this: X"}
+        with mock.patch.object(hq_railway, "donna_api", side_effect=fake), mock.patch.object(bot, "_hard_ask", side_effect=AssertionError("brain called")):
+            out = asyncio.run(bot.jarvis_reply(1, "beat: not feeling it, build me something melodic today", None))
+        self.assertEqual(out, "Try this: X")
+        self.assertEqual(seen["path"], "/admin/label/beat")
+        self.assertTrue(seen["body"]["text"].startswith("beat:"))
+        self.assertTrue(bot._BEAT_RE.match("Beats - hard drill"))
+        self.assertFalse(bot._BEAT_RE.match("what beat should I use"))

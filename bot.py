@@ -2210,6 +2210,8 @@ async def jarvis_reply(chat_id: int, user_text: str, context, typing: bool = Tru
         aid = _REJECT_PENDING.pop(chat_id)
         t = user_text.strip()
         return await donna_reject(aid, "" if t.lower() in ("skip", "no reason") else t)
+    if paid is None and _BEAT_RE.match(user_text or ""):
+        return await beat_reply(user_text)
     if paid is None and chat_id in _PAID_PENDING:
         answer = _PAID_WORDS.get((user_text or "").strip().lower().rstrip(".!"))
         if answer is not None:
@@ -2443,6 +2445,20 @@ def reject_reason_buttons(aid: str) -> InlineKeyboardMarkup:
              ("hook", "🪝 Weak hook"), ("long", "⏱ Too long"), ("brand", "🎨 Off-brand"))]
     pairs = [rows[i] + rows[i + 1] if i + 1 < len(rows) else rows[i] for i in range(0, len(rows), 2)]
     return InlineKeyboardMarkup(pairs + [[InlineKeyboardButton("✍️ Type my own reason", callback_data=f"dr:own:{aid}"), InlineKeyboardButton("Skip", callback_data=f"dr:skip:{aid}")]])
+
+
+_BEAT_RE = re.compile(r"^\s*beats?\s*[:\-]", re.I)
+
+
+async def beat_reply(text: str) -> str:
+    """Owner (Dec 14 2026): B2B Records beat finder. "beat: not feeling it", "beat: hard gangster rap today", "beat: love it",
+    or "beat: <YouTube links / playlist>" go straight to the label's beat brain on the Donna server (free: YouTube + no paid AI)."""
+    import hq_railway
+    try:
+        r = await asyncio.to_thread(hq_railway.donna_api, "POST", "/admin/label/beat", {"text": text[:500]})
+    except Exception as e:
+        return f"The beat finder couldn't answer: {str(e)[:200]}"
+    return (r or {}).get("reply") or "Nothing from the beat finder."
 
 
 async def donna_reject(aid: str, reason: str) -> str:
