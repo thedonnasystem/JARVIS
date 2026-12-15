@@ -21,6 +21,7 @@ const CATALOG = {
   studio:    { label: 'Creative studio GPU worker (free video)', secret: ['token'], config: ['url'], env: { url: 'COMFYUI_SELFHOST_URL', token: 'COMFYUI_SELFHOST_TOKEN' } },
   youtube:   { label: 'YouTube Shorts', secret: ['client_secret', 'refresh_token'], config: ['client_id', 'channel'], env: { client_id: 'YOUTUBE_CLIENT_ID', client_secret: 'YOUTUBE_CLIENT_SECRET', refresh_token: 'YOUTUBE_REFRESH_TOKEN' } },
   tiktok:    { label: 'TikTok', secret: ['access_token', 'refresh_token', 'client_secret'], config: ['privacy', 'client_key', 'username', 'expires_at'], env: { access_token: 'TIKTOK_ACCESS_TOKEN', client_key: 'TIKTOK_CLIENT_KEY', client_secret: 'TIKTOK_CLIENT_SECRET' } },
+  ytlabel:   { label: 'YouTube for B2B Records (beat finder: search + your liked beats)', secret: ['api_key', 'refresh_token'], config: ['channel'], env: { api_key: 'YOUTUBE_API_KEY' } },
   netlify:   { label: 'Netlify website forms', secret: ['webhook_secret'], config: [], env: { webhook_secret: 'NETLIFY_FORM_SECRET' } },
   resend:    { label: 'Resend (email)', secret: ['api_key'], config: ['from'], env: { api_key: 'RESEND_API_KEY', from: 'MAIL_FROM' } },
 };

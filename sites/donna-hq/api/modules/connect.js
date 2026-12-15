@@ -15,7 +15,7 @@ const G = 'https://graph.facebook.com/v21.0';
 const META_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'pages_manage_metadata', 'pages_messaging', 'instagram_basic', 'instagram_content_publish', 'instagram_manage_comments', 'instagram_manage_messages', 'business_management'];
 const YT_SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly'];
 const TT_SCOPES = ['user.info.basic', 'video.upload', 'video.publish'];
-const NAMES = { meta: 'Instagram + Facebook', youtube: 'YouTube', tiktok: 'TikTok' };
+const NAMES = { meta: 'Instagram + Facebook', youtube: 'YouTube', tiktok: 'TikTok', ytlabel: 'Your YouTube likes (B2B Records beat finder)' };
 
 module.exports = (r, ctx) => {
   const { store } = ctx; const OFFICE = 'donna';
@@ -43,6 +43,10 @@ module.exports = (r, ctx) => {
     if (what === 'youtube') {
       const c = await ctx.integrations.creds(OFFICE, 'youtube'); if (!c.client_id || !c.client_secret) return null;
       return `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: c.client_id, redirect_uri: callback('youtube'), response_type: 'code', scope: YT_SCOPES.join(' '), access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true', state: state('youtube') })}`;
+    }
+    if (what === 'ytlabel') {   // his own Google account (where he likes beats), read-only, same Google app as Donna's channel
+      const c = await ctx.integrations.creds(OFFICE, 'youtube'); if (!c.client_id || !c.client_secret) return null;
+      return `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: c.client_id, redirect_uri: callback('ytlabel'), response_type: 'code', scope: 'https://www.googleapis.com/auth/youtube.readonly', access_type: 'offline', prompt: 'consent select_account', state: state('ytlabel') })}`;
     }
     if (what === 'tiktok') {
       const c = await ctx.integrations.creds(OFFICE, 'tiktok'); if (!c.client_key || !c.client_secret) return null;
@@ -81,6 +85,16 @@ module.exports = (r, ctx) => {
       try { const ch = await j(await fetchImpl('https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true', { headers: { authorization: 'Bearer ' + tok.access_token } })); channel = ((ch.items || [])[0] || {}).snippet ? ch.items[0].snippet.title : ''; } catch { /* the channel name is a nicety */ }
       await ctx.integrations.save(OFFICE, 'youtube', { channel }, { refresh_token: tok.refresh_token });
       return `YouTube channel <b>${esc(channel || 'connected')}</b>`;
+    },
+    async ytlabel(code) {
+      const c = await ctx.integrations.creds(OFFICE, 'youtube');
+      const tok = await j(await fetchImpl('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ code, client_id: c.client_id, client_secret: c.client_secret, redirect_uri: callback('ytlabel'), grant_type: 'authorization_code' }) }));
+      if (!tok.refresh_token) throw new Error('Google did not give a lasting login. Remove the app from your Google account permissions and tap the link again.');
+      let channel = '';
+      try { const ch = await j(await fetchImpl('https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true', { headers: { authorization: 'Bearer ' + tok.access_token } })); channel = ((ch.items || [])[0] || {}).snippet ? ch.items[0].snippet.title : ''; } catch { /* nicety */ }
+      await ctx.integrations.save('label', 'ytlabel', { channel }, { refresh_token: tok.refresh_token });
+      if (ctx.mod.label && ctx.mod.label.syncLikes) { try { await ctx.mod.label.syncLikes(); } catch { /* the weekly run retries */ } }
+      return `Your YouTube likes (<b>${esc(channel || 'connected')}</b>) for the beat finder`;
     },
     async tiktok(code) {
       const c = await ctx.integrations.creds(OFFICE, 'tiktok');
@@ -164,6 +178,7 @@ module.exports = (r, ctx) => {
     return out;
   }
   async function connectedNow(what) {
+    if (what === 'ytlabel') return !!(await ctx.integrations.creds('label', 'ytlabel')).refresh_token;
     const c = await ctx.integrations.creds(OFFICE, what);
     return what === 'meta' ? !!(c.page_token && c.page_id) : what === 'youtube' ? !!c.refresh_token : !!c.access_token;
   }
