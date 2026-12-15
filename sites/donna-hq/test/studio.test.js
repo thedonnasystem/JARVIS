@@ -105,7 +105,7 @@ test('full content flow: image -> script -> render -> join -> approve -> posted 
     assert.equal(made.planned[0].written, 2);
     assert.match((await t.call('POST', '/admin/office/run/creator')).body.skipped, /already written/);
     const writerPrompt = JSON.parse(t.w.calls.find(c => c.url.includes('anthropic')).opt.body);
-    assert.match(writerPrompt.system, /never pretend to be a human/);
+    assert.match(writerPrompt.system, /Never claim or imply you are a human/);
     await t.call('POST', '/admin/office/run/renderer');                       // voice + submit
     let posts = (await t.call('GET', '/admin/studio/posts')).body;
     assert.ok(posts.every(p => p.status === 'rendering' && p.jobs.length >= 3));

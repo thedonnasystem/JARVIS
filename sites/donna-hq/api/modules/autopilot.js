@@ -305,7 +305,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
     const booking = st.booking && st.booking.link ? `${st.booking.label}: ${st.booking.link}` : null;
     let intent = quickIntent(mail.text), summary = L.str(mail.text, 200), draft = null;
     if (!['unsubscribe', 'out_of_office'].includes(intent)) {
-      const res = await ctx.officeThink('replies', `You are Donna, writing for ${st.sender.company}. A prospect replied to our email. Classify it and, if they are interested or asked something, draft a short, warm, human reply (no fake facts, no pressure). ${booking ? 'Offer the ' + booking + ' so they pick a time that suits them.' : 'Offer a short call and ask which times suit them.'} What we sell: ${st.offer.summary}\nMemory:\n${await ctx.officeRecall('reply ' + mail.text, 15)}`,
+      const res = await ctx.officeThink('replies', `You are Donna, writing for ${st.sender.company}. A prospect replied to our email. Classify it and, if they are interested or asked something, draft a short, warm, human reply (no fake facts, no pressure). Sell the result, not the technology: calls answered, jobs booked, money kept, hours back. Never mention AI, bots or automation unless they ask; if they ask, answer honestly. ${booking ? 'Offer the ' + booking + ' so they pick a time that suits them.' : 'Offer a short call and ask which times suit them.'} What we sell: ${st.offer.summary}\nMemory:\n${await ctx.officeRecall('reply ' + mail.text, 15)}`,
         `From: ${mail.from}${c ? ` (${c.company || c.name}, stage ${c.stage})` : ''}\nSubject: ${mail.subject}\n\n${mail.text}\n\nReturn ONLY JSON: {"intent":"interested|question|not_now|not_interested|unsubscribe|out_of_office|other","summary":"one line","reply":"the email body, or empty"}`, 900);
       const o = res.ok ? ctx.officeJson(res.text) : null;
       if (o && o.intent) { intent = String(o.intent); summary = L.str(o.summary, 300) || summary; draft = L.str(o.reply, 4000) || null; }
@@ -536,7 +536,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
     const me = await call('GET', '/me'); const username = me.b && me.b.data && me.b.data.username;
     if (!me.ok || !username) throw L.bad(`Cal.com refused the key (${me.status})`);
     const st = await ctx.officeSettings(); const slug = 'free-ai-consultation';
-    const ev = await call('POST', '/event-types', { title: 'Free AI consultation', slug, lengthInMinutes: 20, description: `A free 20-minute call with ${st.sender.company} about answering every call and following up every lead with AI.` }, '2024-06-14');
+    const ev = await call('POST', '/event-types', { title: 'Free Revenue Leak Audit', slug, lengthInMinutes: 20, description: `A free 20-minute call: we show you where your business is losing calls, leads and money, and how to stop it.` }, '2024-06-14');
     const evNote = ev.ok ? 'created' : /exist|unique|taken/i.test(JSON.stringify(ev.b)) ? 'already there' : `not created (${ev.status})`;
     const url = `${(ctx.env.PUBLIC_URL || '').replace(/\/+$/, '')}/api/hooks/calcom`;
     const list = await call('GET', '/webhooks');
@@ -557,7 +557,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
   const FIELDS = [
     'short-form video hooks, retention and posting for business accounts on Instagram Reels, TikTok and YouTube Shorts',
     'cold email to small local businesses: subject lines, length, personalization, follow-up timing, deliverability, Canadian CASL rules',
-    'selling AI services to small business owners: objections (trust, data, cost, accuracy), what convinces them, how to run a 20-minute discovery call',
+    'selling outcomes (more booked jobs, no missed calls, money kept) to small business owners: objections (trust, cost, "we already have a receptionist"), what convinces them, how to run a 20-minute discovery call',
     'landing page conversion for local service and B2B offers: copy, calls to action, speed, trust signals without fake reviews',
     'consumer and buyer psychology that is ethical: loss aversion, specificity, social proof done honestly, real deadlines, reciprocity',
     'premium brand aesthetics and personal-brand content for a sophisticated female founder persona',
@@ -565,7 +565,7 @@ Return ONLY JSON: {"reply":"what you say back","actions":[...]} (actions may be 
   async function strategist() {
     const s0 = await ctx.officeState(); const i = ((s0.flags || {}).strategist_i || 0) % FIELDS.length;
     const field = FIELDS[i];
-    const res = await ctx.officeThink('strategist', `You are Donna's research desk. Donna.AI sells AI infrastructure to small local businesses in Ottawa (front desk, lead follow-up, automations, custom AI agents), and Donna is its AI face on social media. Research the field below on the live web (recent, credible sources). Keep only findings that would change what Donna does this week. Never invent numbers; cite the source name for any number. Nothing illegal or deceptive (no fake reviews, fake urgency, spam).\nWhat she already knows:\n${await ctx.officeRecall(field, 15)}`,
+    const res = await ctx.officeThink('strategist', `You are Donna's research desk. Donna sells outcomes to small local businesses in Ottawa: every call answered, every lead followed up, money that was leaking kept. Buyers care about results, not the technology behind them, so lessons must be about selling the result. Donna is its face on social media. Research the field below on the live web (recent, credible sources). Keep only findings that would change what Donna does this week. Never invent numbers; cite the source name for any number. Nothing illegal or deceptive (no fake reviews, fake urgency, spam).\nWhat she already knows:\n${await ctx.officeRecall(field, 15)}`,
       `Field: ${field}\nReturn ONLY JSON: {"lessons":["one concrete instruction per line, max 25 words, with source name if it uses a number"],"proposals":[{"title":"short","why":"one line","change":{"type":"rule","text":"..."}}]}  (3-6 lessons, at most 2 proposals)`, 1500, { web: { search: 4 } });
     await ctx.officeSetState({ flags: { ...(s0.flags || {}), strategist_i: i + 1 } });
     if (!res.ok) return { skipped: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error };

@@ -27,11 +27,11 @@ module.exports = (r, ctx) => {
     budget: { daily_cents: 500 },
     agents: Object.fromEntries(AGENTS.map(a => [a, true])),
     sender: { name: 'Donna', company: 'Donna.AI', address: '' },
-    offer: { summary: 'AI receptionist that answers every call 24/7, books appointments and follows up with every lead. First month free, no setup fee, 6-month minimum.' },
+    offer: { summary: 'Every call answered 24/7, appointments booked and every lead followed up, so no job slips away. First month free, no setup fee, 6-month minimum.' },
     // Adjustable without code: extra standing instructions per job (scout, qualifier, writer, creator, analyst, chat, replies, reflect), the AI model, the booking link.
     prompts: {},
     ai: { model: '' },
-    booking: { link: '', label: 'free 20-minute AI consultation' },
+    booking: { link: '', label: 'free 20-minute Revenue Leak Audit' },
   };
 
   // ---- settings / state -------------------------------------------------------------------------------
@@ -309,7 +309,7 @@ module.exports = (r, ctx) => {
     const past = await store.find(OFFICE, 'messages', { contact_id: c.id }, { limit: 10 });
     const route = await emailRoute(kind);
     const res = await think('writer',
-      `You write emails for ${st.sender.name} at ${st.sender.company}. Offer: ${st.offer.summary}\nPlain English, short (under 120 words), one clear ask (a quick call or reply), no hype, no fake numbers, no made-up facts about them. Sign as ${st.sender.name}. Do NOT add an address or unsubscribe line (added automatically).\nRules, preferences and lessons from the owner (follow them exactly):\n${brainText(await recall(kind + ' ' + (c.niche || ''), 25))}${await rejections([kind, 'outreach_email', 'followup_email', 'offer_email', 'reply_email'])}`,
+      `You write emails for ${st.sender.name} at ${st.sender.company}. Offer: ${st.offer.summary}\nPlain English, short (under 120 words), one clear ask (a quick call or reply), no hype, no fake numbers, no made-up facts about them. Sell the result, not the technology: calls answered, jobs booked, money kept, hours back. Never mention AI, bots or automation unless they ask; if they ask, answer honestly. Sign as ${st.sender.name}. Do NOT add an address or unsubscribe line (added automatically).\nRules, preferences and lessons from the owner (follow them exactly):\n${brainText(await recall(kind + ' ' + (c.niche || ''), 25))}${await rejections([kind, 'outreach_email', 'followup_email', 'offer_email', 'reply_email'])}`,
       `Write a ${KINDS[kind]}.\nTo: ${c.name || 'the owner'} at ${c.company} (${c.niche || 'local business'}, ${c.city || ''}). Website: ${c.website}\nTrue detail to mention: ${c.personal_line || 'none'}\nWhy they fit: ${c.fit_reason || ''}\nEarlier emails:\n${past.map(m => m.body.slice(0, 400)).join('\n---\n') || 'none'}\n${extra}\nReturn ONLY JSON: {"subject":"","body":""}`, 900, { route });
     if (!res.ok) return res;
     const d = json(res.text) || {};
@@ -359,7 +359,7 @@ module.exports = (r, ctx) => {
       if (drafted >= 5) break;
       if (!c.email || open.has(c.id) || c.unsubscribed || c.replied || ['Lost', 'Won'].includes(c.stage)) continue;
       let kind = null, extra = '';
-      if (c.stage === 'New' && c.qualified_at && (c.score || 0) >= st.targets.min_score && !c.emails_sent) { kind = 'outreach_email'; if (c.leak && ctx.leakLink && !c.inbound) extra = `We made them a free one-page Revenue Leak Report from public info (their reviews and website)${(c.leak.quotes || []).length ? ', including ' + c.leak.quotes.length + ' review(s) that mention missed calls or slow replies' : ''}. Say so in one line and put this link on its own line: ${ctx.leakLink(c.id)}\nAsk if they'd like the free 20-min audit to go through it.`; if (c.inbound) extra = `They contacted us through our website and wrote: "${(c.inquiry || '').slice(0, 800)}". Reply to what they asked, warmly, and offer the free 20-min AI consultation.`; }
+      if (c.stage === 'New' && c.qualified_at && (c.score || 0) >= st.targets.min_score && !c.emails_sent) { kind = 'outreach_email'; if (c.leak && ctx.leakLink && !c.inbound) extra = `We made them a free one-page Revenue Leak Report from public info (their reviews and website)${(c.leak.quotes || []).length ? ', including ' + c.leak.quotes.length + ' review(s) that mention missed calls or slow replies' : ''}. Say so in one line and put this link on its own line: ${ctx.leakLink(c.id)}\nAsk if they'd like the free 20-min audit to go through it.`; if (c.inbound) extra = `They contacted us through our website and wrote: "${(c.inquiry || '').slice(0, 800)}". Reply to what they asked, warmly, and offer the ${st.booking.label}.`; }
       else if (c.stage === 'Contacted' && c.last_email_at && !c.replied) {
         const days = (now - Date.parse(c.last_email_at)) / 864e5;
         if ((c.emails_sent || 0) === 1 && days >= 3) { kind = 'followup_email'; extra = 'This is follow-up #1 (3 days later): short, friendly bump.'; }
