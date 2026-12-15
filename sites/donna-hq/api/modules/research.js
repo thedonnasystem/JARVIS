@@ -83,6 +83,80 @@ module.exports = (r, ctx) => {
   }, 'admin');
   r.get('/admin/re/scorecard', async () => scorecard(), 'admin');
 
+  // ---- the pipeline feed (Dec 15 2026) ---------------------------------------------------------------------------------
+  // The wholesale pipeline (GitHub Action, daily) pushes its shortlist here and pulls finished research back onto each lead.
+  // Researching costs money, so it only runs when the owner switches it on (feed_settings.research_auto) and only up to a daily cap.
+  //   POST /public/re/feed            Bearer RE_FEED_TOKEN   { leads: [{ listing_url, address, city, province, type, beds, baths, sqft, asking, free_arv*, status, phone, ... }] }
+  //   GET  /public/re/feed/results    Bearer RE_FEED_TOKEN   research finished for fed leads, with the owner's 70% verdict
+  //   GET/POST /admin/re/feed/settings                       { research_auto, research_daily, mode }
+  const FEED_DEFAULTS = { research_auto: false, research_daily: 25, mode: 'cheap', fee: 15000 };
+  const feedOk = req => {
+    const want = String(ctx.env.RE_FEED_TOKEN || ''); const got = String((req && req.headers && req.headers.authorization) || '').replace(/^Bearer\s+/i, '');
+    if (!want) throw new L.HttpError(503, 'feed not set up (RE_FEED_TOKEN)');
+    if (!L.eq(want, got)) throw new L.HttpError(401, 'bad feed token');
+  };
+  async function feedSettings() { const x = (await store.find(T, 'feed_settings', {}, { limit: 1 }))[0]; return { ...FEED_DEFAULTS, ...(x || {}), id: x && x.id }; }
+  // Owner's rule at the pessimistic value: 70% of low ARV - repairs - fee must clear the asking price.
+  function verdict(res, lead, fee) {
+    const ask = L.num(lead.asking, 0); if (!ask) return { verdict: 'NO PRICE', verdict_why: 'no asking price on the listing' };
+    const repairs = L.num(res.repairs_estimate, 0) || L.num(lead.repairs, 0) || 15000;
+    const room = res.arv_low * 0.7 - repairs - ask, mao = res.arv_low * 0.7 - repairs - fee;
+    const $ = v => '$' + Math.round(v).toLocaleString('en-CA');
+    if (room >= fee) return { verdict: 'DEAL', verdict_why: `works at asking: ${$(room)} fee room (MAO ${$(mao)} = 70% of ${$(res.arv_low)} - ${$(repairs)} repairs - ${$(fee)} fee)`, mao };
+    if (room >= 7000) return { verdict: 'THIN', verdict_why: `only ${$(room)} fee room at asking; offer near MAO ${$(mao)}`, mao };
+    return { verdict: 'PASS', verdict_why: `asking ${$(ask)} is above MAO ${$(mao)} (70% of low ARV ${$(res.arv_low)} - ${$(repairs)} repairs - fee)`, mao };
+  }
+  const FEED_KEYS = ['address', 'city', 'province', 'type', 'beds', 'baths', 'sqft', 'asking', 'free_arv', 'free_arv_low', 'free_arv_high', 'free_confidence', 'status', 'notes', 'repairs', 'agent', 'phone', 'description'];
+  r.post('/public/re/feed', async ({ req, body }) => {
+    feedOk(req);
+    const leads = (Array.isArray(body && body.leads) ? body.leads : []).slice(0, 1000).filter(x => x && /^https?:\/\//.test(String(x.listing_url || '')));
+    const have = new Map((await store.find(T, 're_leads', {}, { limit: 10000 })).map(x => [x.listing_url, x]));
+    let added = 0, updated = 0;
+    for (const [i, x] of leads.entries()) {
+      const rec = { rank: i }; for (const k of FEED_KEYS) if (x[k] !== undefined) rec[k] = typeof x[k] === 'string' ? L.str(x[k], k === 'description' ? 1500 : 600) : x[k];
+      const old = have.get(x.listing_url);
+      if (!old) { await store.insert(T, 're_leads', { listing_url: L.str(x.listing_url, 500), ...rec, fed_at: ctx.now(), seen_at: ctx.now() }); added++; }
+      else if (FEED_KEYS.concat('rank').some(k => rec[k] !== undefined && JSON.stringify(rec[k]) !== JSON.stringify(old[k]))) { await store.update(T, 're_leads', old.id, { ...rec, seen_at: ctx.now() }); updated++; }
+    }
+    return { ok: true, received: leads.length, added, updated };
+  }, 'public');
+  r.get('/public/re/feed/results', async ({ req }) => {
+    feedOk(req);
+    const done = (await store.find(T, 're_leads', {}, { limit: 10000 })).filter(x => x.research);
+    return { results: done.map(x => ({ listing_url: x.listing_url, ...x.research })) };
+  }, 'public');
+  r.get('/admin/re/feed/settings', async () => feedSettings(), 'admin');
+  r.post('/admin/re/feed/settings', async ({ body }) => {
+    const cur = await feedSettings(); const b = body || {};
+    const patch = { research_auto: b.research_auto === undefined ? cur.research_auto : !!b.research_auto, research_daily: Math.max(0, Math.min(200, L.num(b.research_daily, cur.research_daily))), mode: b.mode === 'deep' ? 'deep' : 'cheap' };
+    if (cur.id) await store.update(T, 'feed_settings', cur.id, patch); else await store.insert(T, 'feed_settings', patch);
+    return feedSettings();
+  }, 'admin');
+
+  // One lead per tick, best first, only when switched on, under the daily cap.
+  async function tick() {
+    const st = await feedSettings(); if (!st.research_auto || !(st.research_daily > 0)) return { idle: 'research off' };
+    if (!(await ctx.integrations.connected(T, 'anthropic'))) return { idle: 'AI not connected' };
+    const day = ctx.now().slice(0, 10);
+    const all = await store.find(T, 're_leads', {}, { limit: 10000 });
+    const doneToday = all.filter(x => x.research && String(x.research.at || '').slice(0, 10) === day).length;
+    if (doneToday >= st.research_daily) return { idle: `daily cap reached (${doneToday})` };
+    const next = all.filter(x => !x.research && !(x.research_failed_at && x.research_failed_at.slice(0, 10) === day))
+      .sort((a, b) => (a.status !== 'OPPORTUNITY') - (b.status !== 'OPPORTUNITY') || (!a.phone) - (!b.phone) || (a.rank || 0) - (b.rank || 0))[0];
+    if (!next) return { idle: 'nothing queued' };
+    let res;
+    try { res = await research({ ...next, mode: st.mode }); }
+    catch (e) { await store.update(T, 're_leads', next.id, { research_failed_at: ctx.now(), research_error: L.str(e.message, 200) }); return { failed: next.listing_url }; }
+    const v = verdict(res, next, st.fee);
+    const out = { research_id: res.id, arv: res.arv, arv_low: res.arv_low, arv_high: res.arv_high, confidence: res.confidence, method: res.method,
+      sold_comps: res.sold_comps.slice(0, 3), active_comps: res.active_comps.slice(0, 2), assessed_url: res.assessed_url, repairs: res.repairs_estimate, ...v, at: res.at };
+    await store.update(T, 're_leads', next.id, { research: out });
+    if (v.verdict === 'DEAL' && ['HIGH', 'MEDIUM'].includes(res.confidence) && ctx.notify) {
+      await ctx.notify('hot_reply', `Deal found: ${next.address}`, [`Asking $${Math.round(next.asking).toLocaleString('en-CA')} · ${v.verdict_why}`, ...lines(res), next.phone ? `Seller phone (from the ad): ${next.phone}` : 'No phone in the ad: message the seller on Kijiji', next.listing_url].join('\n'), { ref: next.id, key: 're-deal:' + next.listing_url });
+    }
+    return { researched: next.listing_url, verdict: v.verdict };
+  }
+
   ctx.reResearch = research; ctx.reResearchLines = lines;
-  return { research, lines, scorecard };
+  return { research, lines, scorecard, tick, verdict };
 };

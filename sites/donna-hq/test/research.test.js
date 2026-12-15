@@ -24,13 +24,14 @@ async function boot(answers) {
     return reply({});
   };
   const api = createApi({ store: new MemoryStore(), fetchImpl, clock: () => clock,
-    env: { NODE_ENV: 'test', PUBLIC_URL: 'https://hq.test', DONNA_ADMIN_TOKEN: 'admin', DONNA_APP_KEY: crypto.randomBytes(32).toString('base64'), ANTHROPIC_API_KEY: 'sk-ant', TELEGRAM_BOT_TOKEN: 'tg', DONNA_OWNER_CHAT_ID: '42', ELEVENLABS_API_KEY: 'xi', TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 'tok', TWILIO_FROM_NUMBER: '+16135550100' } });
+    env: { NODE_ENV: 'test', PUBLIC_URL: 'https://hq.test', DONNA_ADMIN_TOKEN: 'admin', DONNA_APP_KEY: crypto.randomBytes(32).toString('base64'), ANTHROPIC_API_KEY: 'sk-ant', TELEGRAM_BOT_TOKEN: 'tg', DONNA_OWNER_CHAT_ID: '42', ELEVENLABS_API_KEY: 'xi', TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 'tok', TWILIO_FROM_NUMBER: '+16135550100', RE_FEED_TOKEN: 'feedtok' } });
   await api.ctx.ensureDonna();
   const server = http.createServer((req, res) => { let raw = ''; req.on('data', d => (raw += d)); req.on('end', () => api.handle(req, res, raw)); });
   await new Promise(r => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const call = async (method, p, body) => { const res = await fetch(base + p, { method, headers: { authorization: 'Bearer admin', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); const t = await res.text(); let b; try { b = JSON.parse(t); } catch { b = t; } return { status: res.status, body: b }; };
-  return { api, calls, sent, aiBodies, call, setNow: v => (clock = v), close: () => new Promise(r => server.close(r)) };
+  const pub = async (method, p, body, tok) => { const res = await fetch(base + p, { method, headers: { authorization: 'Bearer ' + tok, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); const t = await res.text(); let b; try { b = JSON.parse(t); } catch { b = t; } return { status: res.status, body: b }; };
+  return { api, calls, sent, aiBodies, call, pub, setNow: v => (clock = v), close: () => new Promise(r => server.close(r)) };
 }
 const GOOD = { arv: 410000, arv_low: 390000, arv_high: 430000, confidence: 'MEDIUM', rung: 1, method: '3 sold within 2 km in 2026', sold_comps: [{ address: '14 Elm St', price: 405000, date: '2026-10', url: 'https://example.ca/sold/14-elm' }, { address: 'made up', price: 1, url: '' }], assessed_value: 350000, assessed_url: 'https://example.ca/assess', area_stats: { figure: 'Board benchmark $415k (Nov 2026)', url: 'https://example.ca/board' }, repairs_estimate: 35000, repairs_why: 'kitchen, floors', rent_estimate: 2200 };
 
@@ -65,5 +66,27 @@ test('research runs before the call, feeds the 70% number and the summary; no ro
     assert.match(msg, /Market research: ARV \$410,000 \(range \$390,000 to \$430,000\), MEDIUM/); assert.match(msg, /Sold: 14 Elm St \$405,000 2026-10 https:\/\/example\.ca\/sold\/14-elm/);
     assert.match(msg, /Assessed: \$350,000/);
     assert.equal((await t.api.ctx.store.get('realestate', 'seller_calls', b.id)).status, 'skipped_no_room', '295k asking vs 300k ARV: no call');
+  } finally { await t.close(); }
+});
+
+test('pipeline feed: token required, leads upserted, research only when switched on and under the cap, verdict + results back', async () => {
+  const t = await boot([GOOD, GOOD]);
+  try {
+    const R = t.api.ctx.mod.research;
+    assert.ok(R && R.tick && R.verdict);
+    const lead = { listing_url: 'https://www.kijiji.ca/v/1', address: '12 Main St', city: 'Smiths Falls', province: 'Ontario', asking: 200000, status: 'WATCH', phone: '+16132653965', free_arv_high: 420000 };
+    let r = await t.pub('POST', '/public/re/feed', { leads: [lead] }, 'wrong'); assert.equal(r.status, 401);
+    r = await t.pub('POST', '/public/re/feed', { leads: [lead, { ...lead, listing_url: 'https://www.kijiji.ca/v/2', address: '9 Oak', asking: 400000 }] }, 'feedtok');
+    assert.equal(r.body.added, 2);
+    r = await t.pub('POST', '/public/re/feed', { leads: [lead] }, 'feedtok'); assert.equal(r.body.added, 0); assert.equal(r.body.updated, 0, 'unchanged lead not rewritten');
+    assert.deepEqual(await R.tick(), { idle: 'research off' }, 'no spend until the owner switches it on');
+    assert.equal(t.aiBodies.length, 0);
+    await t.call('POST', '/admin/re/feed/settings', { research_auto: true, research_daily: 1 });
+    const one = await R.tick(); assert.equal(one.verdict, 'DEAL');      // 70% of 390k - 35k repairs - 200k asking = 38k room
+    assert.match(String((await R.tick()).idle), /daily cap/);
+    const res = (await t.pub('GET', '/public/re/feed/results', null, 'feedtok')).body.results;
+    assert.equal(res.length, 1); assert.equal(res[0].listing_url, 'https://www.kijiji.ca/v/1'); assert.equal(res[0].arv_low, 390000);
+    const inbox = await t.api.ctx.store.find('donna', 'office_inbox', {});
+    assert.ok(inbox.some(x => /Deal found: 12 Main St/.test(x.title) && /\+16132653965/.test(x.detail) && x.urgent), 'owner told (urgent) about the deal, with the phone');
   } finally { await t.close(); }
 });
