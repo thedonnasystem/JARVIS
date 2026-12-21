@@ -229,6 +229,15 @@ VIEWS.joseph=async()=>{
       <div class="card kpi"><div class="v">${t.talked||0}</div><div class="l">people talked</div></div>
       <div class="card kpi"><div class="v">${mins(t.seconds)}</div><div class="l">talk time</div></div>
       <div class="card kpi"><div class="v">${t.sales||0}</div><div class="l">sales today (${s.salesAllTime} all time)</div></div></div>
+    <h2>Spending</h2>${(()=>{const p=s.spend||{},usd=v=>'$'+(+v||0).toFixed(2),per=(a,b)=>b?usd(a/b):'-';return `<div class="kpis">
+      <div class="card kpi"><div class="v">${usd(p.today)}</div><div class="l">today</div></div>
+      <div class="card kpi"><div class="v">${usd(p.week)}</div><div class="l">last 7 days</div></div>
+      <div class="card kpi"><div class="v">${usd(p.all_time)}</div><div class="l">all time (${p.all_calls||0} calls)</div></div>
+      <div class="card kpi"><div class="v">${per(p.all_time,s.salesAllTime)}</div><div class="l">cost per sale</div></div>
+      <div class="card kpi"><div class="v">${per(p.all_time,p.all_calls)}</div><div class="l">per call dialed</div></div>
+      <div class="card kpi"><div class="v">${per(p.all_time,p.all_talked)}</div><div class="l">per person talked to</div></div>
+      <div class="card kpi"><div class="v">${p.all_seconds?usd(p.all_time/(p.all_seconds/60)):'-'}</div><div class="l">per minute on the phone</div></div></div>
+      <div class="mute small">Vapi in USD: AI brain, voice and transcription. Twilio phone-line charges are billed separately by Twilio.${p.missing?` ${p.missing} recent call${p.missing>1?'s':''} still being priced.`:''}</div>`})()}
     <h2>On a call now (${s.live.length})</h2>${s.live.length?s.live.map(l=>`<div class="card"><div class="row"><b class="sp">${esc(l.name||l.phone)}</b><span class="mute small">since ${when(l.last_called_at)}</span></div></div>`).join(''):'<div class="card mute">Nobody right now.</div>'}
     ${s.reports.length||s.deals.length?`<h2>Waiting on you</h2><div class="card">${s.reports.filter(r=>r.status!=='ready').map(r=>`<div class="check"><span class="tag gold">report ${esc(r.code)}</span><div class="sp">Build the report and text back REPORT ${esc(r.code)} + link</div></div>`).join('')}${s.deals.filter(x=>x.status==='pending').map(x=>`<div class="check"><span class="tag gold">deal ${esc(x.code)}</span><div class="sp">Text APPROVED ${esc(x.code)} or DECLINED ${esc(x.code)}</div></div>`).join('')||'<div class="mute small">Nothing waiting.</div>'}</div>`:''}
     <h2>Leads (${total})</h2><div class="kpis">${['queued','no_answer','voicemail','talked','sale','dnc'].map(k=>`<div class="card kpi" style="cursor:pointer" onclick="jSub='leads';jStatus='${k}';render()"><div class="v">${c[k]||0}</div><div class="l">${J_ST[k]}</div></div>`).join('')}</div>
