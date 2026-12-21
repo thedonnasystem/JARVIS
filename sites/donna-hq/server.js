@@ -45,6 +45,8 @@ http.createServer((req, res) => {
     req.on('data', d => { size += d.length; if (size > (path.startsWith('/api/admin/') ? 16e6 : 1e6)) { res.writeHead(413); res.end('too large'); req.destroy(); } else raw += d; });
     return req.on('end', () => { if (!res.writableEnded) api.handle(req, res, raw); });
   }
+  // Joseph's calculator helper (public: holds no secrets, each fill link carries its own one-time key).
+  if (path === '/joseph-filler.user.js') { res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' }); return res.end(fs.readFileSync(require('path').join(__dirname, 'joseph-filler.user.js'), 'utf8')); }
   // Joseph (AI sales agent): HQ login unlocks /joseph/*, passed to Joseph's server with the private link key.
   if (path === '/joseph' || path.startsWith('/joseph/')) {
     const okHq = !!(DEF && CF[DEF] && CF[DEF].gated && PASS && cookie(req, 'dn_' + DEF) === tok(DEF));
