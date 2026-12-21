@@ -222,7 +222,8 @@ VIEWS.joseph=async()=>{
     const sel=d.phoneNumberIds||[];
     $('#view').innerHTML=head+`
     <div class="card" style="border-color:${d.running?'#2e7d4f':'#c9a54a'}"><div class="row"><div class="sp"><b>${d.running?(d.inHours?'Joseph is dialing':'Joseph is on, waiting for calling hours'):'Joseph is stopped'}</b>
-      <div class="mute small">Calls only go out weekdays 9am–9pm and weekends 10am–6pm (Toronto). ${d.concurrency} at a time across ${sel.length} line${sel.length===1?'':'s'}.</div></div>
+      <div class="mute small">Calls only go out weekdays 9am–9pm and weekends 10am–6pm (Toronto). ${Object.keys(s.byAgent||{}).length?Object.keys(s.byAgent).length+' Josephs, each on his own line':d.concurrency+' at a time across '+sel.length+' line'+(sel.length===1?'':'s')}.</div>
+      <div class="small" style="margin-top:6px">Call time today: <b>${mins(d.talkTodaySec)}</b> of <b>${Math.round((d.capSec||28800)/3600*10)/10}h</b> cap${d.talkTodaySec>=d.capSec?' · <span style="color:var(--gold)">cap reached, no new calls today (live calls finish)</span>':''}</div></div>
       ${d.running?`<button class="b sm red" onclick="act(()=>jx('POST','/hq/dial',{running:false}),'Stopped')">Stop</button>`:`<button class="b gold" onclick="jStart()">Start dialing</button>`}</div></div>
     <h2>Today</h2><div class="kpis">
       <div class="card kpi"><div class="v">${t.calls||0}</div><div class="l">calls ended</div></div>
@@ -247,7 +248,10 @@ VIEWS.joseph=async()=>{
     <h2>Leads (${total})</h2><div class="kpis">${['queued','no_answer','voicemail','talked','sale','dnc'].map(k=>`<div class="card kpi" style="cursor:pointer" onclick="jSub='leads';jStatus='${k}';render()"><div class="v">${c[k]||0}</div><div class="l">${J_ST[k]}</div></div>`).join('')}</div>
     <h2>Lines and speed</h2><div class="card">${s.numbers.map(n=>`<label class="row" style="color:var(--fg);margin:6px 0"><input type="checkbox" class="jline" value="${esc(n.id)}" ${sel.includes(n.id)?'checked':''} style="width:auto"> ${esc(n.name||'')} <span class="mute small">${esc(n.number||'')}</span></label>`).join('')||'<div class="mute small">No numbers linked to Joseph.</div>'}
       <label>Calls at the same time</label><select id="jconc">${[1,2,3,4].map(n=>`<option ${n==d.concurrency?'selected':''}>${n}</option>`).join('')}</select>
-      <div style="margin-top:10px"><button class="b sm" onclick="act(()=>jx('POST','/hq/dial',jCfg()),'Saved')">Save lines</button></div></div>`;
+      <label>Daily call-time cap (hours, both lines together)</label><input id="jcap" type="number" min="1" max="24" step="0.5" value="${(d.dailyCapMinutes||480)/60}">
+      <label class="row" style="color:var(--fg);margin-top:10px"><input type="checkbox" id="jhot" ${d.hotAlerts!==false?'checked':''} style="width:auto"> Text me when a call passes 5 minutes</label>
+      <label class="row" style="color:var(--fg)"><input type="checkbox" id="jeve" ${d.eveningPass!==false?'checked':''} style="width:auto"> Call no-answers again at 5pm (weekdays)</label>
+      <div style="margin-top:10px"><button class="b sm" onclick="act(()=>jx('POST','/hq/dial',jCfg()),'Saved')">Save settings</button></div></div>`;
   } else if(jSub==='calls'){
     const calls=await jx('GET','/calls?n=200');
     $('#view').innerHTML=head+`<h2>Calls (${calls.length})</h2><div class="mute small">Talked-to calls are kept 7 days, sales forever. Tap a call for the transcript and recording.</div>`+
@@ -265,7 +269,7 @@ VIEWS.joseph=async()=>{
     `<h2>Add leads</h2><div class="card"><div class="mute small">Excel or CSV. Columns like name/customer, phone/number, address, city are picked up automatically. Duplicates are skipped.</div><input type="file" id="jfile" accept=".csv,.xlsx,.xls" style="margin-top:8px"><div style="margin-top:10px"><button class="b gold" onclick="jUpload()">Add to Joseph's list</button></div></div>`;
   }
 };
-function jCfg(){return{phoneNumberIds:[...document.querySelectorAll('.jline:checked')].map(x=>x.value),concurrency:+($('#jconc')||{value:1}).value}}
+function jCfg(){return{phoneNumberIds:[...document.querySelectorAll('.jline:checked')].map(x=>x.value),concurrency:+($('#jconc')||{value:1}).value,dailyCapMinutes:Math.round(+($('#jcap')||{value:8}).value*60)||480,hotAlerts:!!($('#jhot')||{checked:true}).checked,eveningPass:!!($('#jeve')||{checked:true}).checked}}
 async function jStart(){const c=jCfg();if(!c.phoneNumberIds.length)return toast('Tick at least one line first');if(!confirm('Start dialing? Joseph calls the waiting leads during calling hours.'))return;await act(()=>jx('POST','/hq/dial',{...c,running:true}),'Joseph is on')}
 async function jTest(agent){if(!confirm('Joseph'+(agent?' '+agent:'')+' will call your phone now as a test, the same way he calls a homeowner.'))return;const r=await act(()=>jx('POST','/hq/testcall',agent?{agent}:{}));if(r&&r.ok)toast('Calling you now');else if(r)toast(r.error||'Could not call')}
 async function jOpenCall(id,force){const el=document.getElementById('jc_'+id);if(!el)return;if(el.innerHTML&&!force&&jOpen===id){el.innerHTML='';jOpen='';return}jOpen=id;el.innerHTML='<div class="mute small" style="margin-top:8px">Loading…</div>';
