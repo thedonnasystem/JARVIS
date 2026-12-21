@@ -42,7 +42,7 @@ pre{white-space:pre-wrap;margin:0;font:inherit}a{color:var(--gold)}
 </header>
 <main id="view"><div class="card mute">Loading…</div></main>
 <script>
-const TABS=[['today','Today'],['approve','Approve'],['prospects','Prospects'],['content','Content'],['clients','Clients'],['donna','Donna']];
+const TABS=[['today','Today'],['joseph','Joseph'],['approve','Approve'],['prospects','Prospects'],['content','Content'],['clients','Clients'],['donna','Donna']];
 let tab=(location.hash||'#today').slice(1);if(!TABS.some(t=>t[0]===tab))tab='today';
 const $=s=>document.querySelector(s);const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const money=c=>'$'+((c||0)/100).toLocaleString('en-CA',{minimumFractionDigits:0,maximumFractionDigits:2});
@@ -207,7 +207,69 @@ VIEWS.donna=async()=>{
 };
 async function say(){const v=$('#cm').value.trim();if(!v)return;$('#cm').value='';const c=$('#chat');c.insertAdjacentHTML('beforeend',`<div class="msg o">${esc(v)}</div><div class="msg d mute">…</div>`);c.scrollTop=c.scrollHeight;try{await api('POST','/admin/office/chat',{message:v})}catch(e){toast(e.message)}render()}
 function saveSettings(){const L=s=>s.split(',').map(x=>x.trim()).filter(Boolean);act(()=>api('PATCH','/admin/office/settings',{targets:{niches:L($('#t_n').value),cities:L($('#t_c').value),per_day:+$('#t_d').value,min_score:+$('#t_s').value},budget:{daily_cents:Math.round($('#t_b').value*100)},sender:{address:$('#t_a').value,name:$('#t_sn').value},sending:{reply_to:$('#t_r').value,daily_limit:+$('#t_l').value},offer:{summary:$('#t_o').value},booking:{link:$('#t_bl').value.trim()},ai:{model:$('#t_m').value.trim()}}),'Settings saved')}
-render();setInterval(()=>{if(document.visibilityState==='visible'&&tab==='today'&&!document.activeElement.matches('input,textarea'))render()},60000);
+// ---------- Joseph: AI sales agent (calls go through /joseph/* on this server) ----------
+async function jx(m,p,b){const r=await fetch('/joseph'+p,{method:m,headers:b?{'content-type':'application/json'}:{},body:b?JSON.stringify(b):undefined,credentials:'same-origin'});const t=await r.text();let j;try{j=JSON.parse(t)}catch{j=t}if(r.status===401){location.href='/hq';throw new Error('signed out')}if(!r.ok)throw new Error((j&&j.error)||('error '+r.status));return j}
+let jSub='live',jStatus='',jQ='',jOpen='';
+const J_ST={queued:'waiting',calling:'on a call now',no_answer:'no answer',voicemail:'voicemail',talked:'talked',sale:'SALE',dnc:'do not call',failed:'failed'};
+const jTag=s=>`<span class="tag ${s==='sale'?'ok':s==='calling'?'gold':s==='dnc'||s==='failed'?'bad':''}">${esc(J_ST[s]||s)}</span>`;
+const mins=s=>s?Math.floor(s/60)+'m '+Math.round(s%60)+'s':'-';
+const outc=r=>{const x=r||'';return /did-not-answer|no-answer|busy/.test(x)?'no answer':/voicemail/.test(x)?'voicemail':/error|failed/.test(x)?'failed':'talked'};
+VIEWS.joseph=async()=>{
+  const subs=[['live','Live'],['calls','Calls'],['leads','Leads']];
+  const head=`<div class="row" style="margin-top:12px">${subs.map(([k,l])=>`<button class="b sm ${k===jSub?'gold':''}" onclick="jSub='${k}';render()">${l}</button>`).join('')}<span class="sp"></span><button class="b sm" onclick="jTest()">Call me (test)</button></div>`;
+  if(jSub==='live'){
+    const s=await jx('GET','/hq/state');const d=s.dial,c=s.counts||{},t=s.today||{};const total=Object.values(c).reduce((a,b)=>a+b,0);
+    const sel=d.phoneNumberIds||[];
+    $('#view').innerHTML=head+`
+    <div class="card" style="border-color:${d.running?'#2e7d4f':'#c9a54a'}"><div class="row"><div class="sp"><b>${d.running?(d.inHours?'Joseph is dialing':'Joseph is on, waiting for calling hours'):'Joseph is stopped'}</b>
+      <div class="mute small">Calls only go out weekdays 9am–9pm and weekends 10am–6pm (Toronto). ${d.concurrency} at a time across ${sel.length} line${sel.length===1?'':'s'}.</div></div>
+      ${d.running?`<button class="b sm red" onclick="act(()=>jx('POST','/hq/dial',{running:false}),'Stopped')">Stop</button>`:`<button class="b gold" onclick="jStart()">Start dialing</button>`}</div></div>
+    <h2>Today</h2><div class="kpis">
+      <div class="card kpi"><div class="v">${t.calls||0}</div><div class="l">calls ended</div></div>
+      <div class="card kpi"><div class="v">${t.talked||0}</div><div class="l">people talked</div></div>
+      <div class="card kpi"><div class="v">${mins(t.seconds)}</div><div class="l">talk time</div></div>
+      <div class="card kpi"><div class="v">${t.sales||0}</div><div class="l">sales today (${s.salesAllTime} all time)</div></div></div>
+    <h2>On a call now (${s.live.length})</h2>${s.live.length?s.live.map(l=>`<div class="card"><div class="row"><b class="sp">${esc(l.name||l.phone)}</b><span class="mute small">since ${when(l.last_called_at)}</span></div></div>`).join(''):'<div class="card mute">Nobody right now.</div>'}
+    ${s.reports.length||s.deals.length?`<h2>Waiting on you</h2><div class="card">${s.reports.filter(r=>r.status!=='ready').map(r=>`<div class="check"><span class="tag gold">report ${esc(r.code)}</span><div class="sp">Build the report and text back REPORT ${esc(r.code)} + link</div></div>`).join('')}${s.deals.filter(x=>x.status==='pending').map(x=>`<div class="check"><span class="tag gold">deal ${esc(x.code)}</span><div class="sp">Text APPROVED ${esc(x.code)} or DECLINED ${esc(x.code)}</div></div>`).join('')||'<div class="mute small">Nothing waiting.</div>'}</div>`:''}
+    <h2>Leads (${total})</h2><div class="kpis">${['queued','no_answer','voicemail','talked','sale','dnc'].map(k=>`<div class="card kpi" style="cursor:pointer" onclick="jSub='leads';jStatus='${k}';render()"><div class="v">${c[k]||0}</div><div class="l">${J_ST[k]}</div></div>`).join('')}</div>
+    <h2>Lines and speed</h2><div class="card">${s.numbers.map(n=>`<label class="row" style="color:var(--fg);margin:6px 0"><input type="checkbox" class="jline" value="${esc(n.id)}" ${sel.includes(n.id)?'checked':''} style="width:auto"> ${esc(n.name||'')} <span class="mute small">${esc(n.number||'')}</span></label>`).join('')||'<div class="mute small">No numbers linked to Joseph.</div>'}
+      <label>Calls at the same time</label><select id="jconc">${[1,2,3,4].map(n=>`<option ${n==d.concurrency?'selected':''}>${n}</option>`).join('')}</select>
+      <div style="margin-top:10px"><button class="b sm" onclick="act(()=>jx('POST','/hq/dial',jCfg()),'Saved')">Save lines</button></div></div>`;
+  } else if(jSub==='calls'){
+    const calls=await jx('GET','/calls?n=200');
+    $('#view').innerHTML=head+`<h2>Calls (${calls.length})</h2><div class="mute small">Talked-to calls are kept 7 days, sales forever. Tap a call for the transcript and recording.</div>`+
+    (calls.map(c=>`<div class="card" style="cursor:pointer" onclick="jOpenCall('${esc(c.id)}')"><div class="row"><b class="sp">${esc(c.customer_name||c.customer_number||'Unknown')}</b>${c.is_sale?'<span class="tag ok">SALE</span>':`<span class="tag">${outc(c.ended_reason)}</span>`}<span class="mute small">${when(c.ended_at)} · ${mins(c.duration_sec)}</span></div>
+      ${c.summary?`<div class="small" style="margin-top:4px">${esc(c.summary)}</div>`:''}<div id="jc_${esc(c.id)}"></div></div>`).join('')||'<div class="card mute">No calls yet.</div>');
+    if(jOpen)jOpenCall(jOpen,true);
+  } else {
+    const rows=await jx('GET',`/hq/leads?status=${encodeURIComponent(jStatus)}&q=${encodeURIComponent(jQ)}`);
+    $('#view').innerHTML=head+`<div class="row" style="margin-top:10px">${['','queued','calling','no_answer','voicemail','talked','sale','dnc'].map(k=>`<button class="b sm ${k===jStatus?'gold':''}" onclick="jStatus='${k}';render()">${k?J_ST[k]:'All'}</button>`).join('')}</div>
+    <div class="row" style="margin-top:8px"><input id="jq" placeholder="Search name, phone, city" value="${esc(jQ)}" onkeydown="if(event.key==='Enter'){jQ=this.value;render()}" style="flex:1"><button class="b sm" onclick="jQ=$('#jq').value;render()">Search</button></div>
+    ${jStatus==='no_answer'||jStatus==='voicemail'?`<div class="row" style="margin-top:8px"><button class="b sm gold" onclick="act(()=>jx('POST','/hq/requeue',{from:'${jStatus}'}),'Put back in line')">Call these again</button></div>`:''}
+    <h2>${rows.length}${rows.length>=1000?'+':''} leads</h2>`+rows.map(l=>`<div class="card"><div class="row"><b class="sp">${esc(l.name||'(no name)')}</b>${jTag(l.status)}</div>
+      <div class="mute small">${esc(l.phone)}${l.address?' · '+esc(l.address):''}${l.city?' · '+esc(l.city):''}${l.last_called_at?' · called '+when(l.last_called_at):''}${l.attempts>1?' · '+l.attempts+' tries':''}</div>
+      <div class="row" style="margin-top:6px">${l.status==='dnc'?`<button class="b sm" onclick="act(()=>jx('POST','/hq/lead/${l.id}',{status:'queued'}),'Back in line')">Undo do-not-call</button>`:l.status!=='calling'&&l.status!=='sale'?`<button class="b sm red" onclick="act(()=>jx('POST','/hq/lead/${l.id}',{status:'dnc'}),'Marked do not call')">Do not call</button>`:''}${l.last_call_id?`<button class="b sm" onclick="jSub='calls';jOpen='${esc(l.last_call_id)}';render()">Last call</button>`:''}</div></div>`).join('')+
+    `<h2>Add leads</h2><div class="card"><div class="mute small">Excel or CSV. Columns like name/customer, phone/number, address, city are picked up automatically. Duplicates are skipped.</div><input type="file" id="jfile" accept=".csv,.xlsx,.xls" style="margin-top:8px"><div style="margin-top:10px"><button class="b gold" onclick="jUpload()">Add to Joseph's list</button></div></div>`;
+  }
+};
+function jCfg(){return{phoneNumberIds:[...document.querySelectorAll('.jline:checked')].map(x=>x.value),concurrency:+($('#jconc')||{value:1}).value}}
+async function jStart(){const c=jCfg();if(!c.phoneNumberIds.length)return toast('Tick at least one line first');if(!confirm('Start dialing? Joseph calls the waiting leads during calling hours.'))return;await act(()=>jx('POST','/hq/dial',{...c,running:true}),'Joseph is on')}
+async function jTest(){if(!confirm('Joseph will call your phone now as a test, the same way he calls a homeowner.'))return;const r=await act(()=>jx('POST','/hq/testcall',{}));if(r&&r.ok)toast('Calling you now');else if(r)toast(r.error||'Could not call')}
+async function jOpenCall(id,force){const el=document.getElementById('jc_'+id);if(!el)return;if(el.innerHTML&&!force&&jOpen===id){el.innerHTML='';jOpen='';return}jOpen=id;el.innerHTML='<div class="mute small" style="margin-top:8px">Loading…</div>';
+  try{const c=await jx('GET','/call/'+encodeURIComponent(id));
+    el.innerHTML=`<div style="margin-top:10px" onclick="event.stopPropagation()"><button class="b sm" id="ja_${esc(id)}" onclick="jPlay('${esc(id)}')">Play recording</button><audio id="jau_${esc(id)}" controls style="width:100%;margin-top:8px;display:none"></audio>
+    <label>Transcript</label><pre class="small" style="max-height:50vh;overflow:auto;background:#0f0e10;border:1px solid var(--line);border-radius:10px;padding:10px">${esc(c.transcript||'No transcript.')}</pre></div>`}catch(e){el.innerHTML=`<div class="small" style="color:var(--bad)">${esc(e.message)}</div>`}}
+async function jPlay(id){const b=document.getElementById('ja_'+id),a=document.getElementById('jau_'+id);b.textContent='Loading…';
+  try{const r=await fetch('/joseph/call/'+encodeURIComponent(id)+'/audio',{credentials:'same-origin'});if(!r.ok)throw new Error('No recording for this call');a.src=URL.createObjectURL(await r.blob());a.style.display='block';b.remove();a.play()}catch(e){b.textContent=e.message}}
+async function jUpload(){const f=$('#jfile').files[0];if(!f)return toast('Pick a file first');
+  if(!window.XLSX){await new Promise((ok,no)=>{const sc=document.createElement('script');sc.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';sc.onload=ok;sc.onerror=()=>no(new Error('Could not load the spreadsheet reader'));document.head.appendChild(sc)}).catch(e=>toast(e.message))}
+  if(!window.XLSX)return;const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});
+  const pick=(r,keys)=>{for(const k of Object.keys(r)){const n=k.toLowerCase().replace(/[^a-z]/g,'');if(keys.includes(n)&&String(r[k]).trim())return String(r[k]).trim()}return''};
+  const leads=rows.map(r=>({name:pick(r,['name','customername','customer','fullname','owner']),phone:pick(r,['number','phone','homephone','phonenumber','cellphone','cell','mobile']),address:pick(r,['address','streetaddress','street']),city:pick(r,['city','town']),postal:pick(r,['postal','postalcode','zip']),email:pick(r,['email','emailaddress']),source:pick(r,['source','leadsource'])})).filter(l=>l.phone);
+  if(!leads.length)return toast('No phone numbers found in that file');
+  let added=0,skipped=rows.length-leads.length;for(let i=0;i<leads.length;i+=200){const r=await jx('POST','/hq/leads',{leads:leads.slice(i,i+200)});added+=r.added;skipped+=r.skipped}
+  toast(`Added ${added}, skipped ${skipped} (duplicates or no phone)`);jStatus='queued';render()}
+render();setInterval(()=>{if(document.visibilityState==='visible'&&(tab==='today'||(tab==='joseph'&&jSub==='live'))&&!document.activeElement.matches('input,textarea'))render()},60000);
 </script>
 </body>
 </html>

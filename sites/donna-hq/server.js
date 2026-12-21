@@ -45,6 +45,25 @@ http.createServer((req, res) => {
     req.on('data', d => { size += d.length; if (size > (path.startsWith('/api/admin/') ? 16e6 : 1e6)) { res.writeHead(413); res.end('too large'); req.destroy(); } else raw += d; });
     return req.on('end', () => { if (!res.writableEnded) api.handle(req, res, raw); });
   }
+  // Joseph (AI sales agent): HQ login unlocks /joseph/*, passed to Joseph's server with the private link key.
+  if (path === '/joseph' || path.startsWith('/joseph/')) {
+    const okHq = !!(DEF && CF[DEF] && CF[DEF].gated && PASS && cookie(req, 'dn_' + DEF) === tok(DEF));
+    const JU = (process.env.JOSEPH_URL || '').replace(/\/+$/, ''), JK = process.env.JOSEPH_LINK || '';
+    if (!okHq) { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":"signed out"}'); }
+    if (!JU || !JK) { res.writeHead(503, { 'content-type': 'application/json' }); return res.end('{"error":"Joseph link not set"}'); }
+    const chunks = []; let size = 0;
+    req.on('data', d => { size += d.length; if (size > 8e6) { res.writeHead(413); res.end(); req.destroy(); } else chunks.push(d); });
+    return req.on('end', async () => {
+      if (res.writableEnded) return;
+      try {
+        const target = JU + '/admin/' + path.slice('/joseph/'.length) + u.search;
+        const r = await fetch(target, { method: req.method, headers: { 'x-admin-secret': JK, 'content-type': req.headers['content-type'] || 'application/json' }, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks) });
+        res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/octet-stream', 'cache-control': 'no-store' });
+        if (r.body) { const rd = r.body.getReader(); for (;;) { const { done, value } = await rd.read(); if (done) break; res.write(Buffer.from(value)); } }
+        res.end();
+      } catch (e) { if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'Joseph server unreachable' })); }
+    });
+  }
   // Client business app: public page, every bit of data behind the business's own access code.
   if (path === '/app') { res.writeHead(200, { ...H, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }); return res.end(fs.readFileSync(APP_FILE, 'utf8')); }
   let slug = path === '/' ? DEF : path.slice(1).split('/')[0];
