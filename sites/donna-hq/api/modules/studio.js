@@ -298,10 +298,15 @@ module.exports = (r, ctx) => {
   // Self-healing: if the planned engine's provider isn't connected, or it failed twice on this video, the next one in
   // line makes it instead (owner can change the order in content.fallbacks). Her voice stays the same on every engine.
   const FALLBACK = { heygen: ['omnihuman', 'hero_veo', 'hf_speak'], hero_veo: ['omnihuman', 'heygen', 'hf_speak'], omnihuman: ['hero_veo', 'heygen', 'hf_speak'], hf_speak: ['heygen', 'omnihuman', 'hero_veo'] };
+  // A provider whose account is out of money (fal: "User is locked. Exhausted balance", HTTP 402 etc.) is skipped for 12 hours,
+  // so the next engine in line (HeyGen) makes the video instead of the same dead account failing 4 times a day (Dec 2026 fix).
+  const ACCOUNT_DOWN = {};
+  const BROKE = /exhausted balance|user is locked|insufficient (credit|balance|funds)|out of credits|payment required|HTTP 402|quota exceeded/i;
+  const accountDown = p => ACCOUNT_DOWN[p] && ACCOUNT_DOWN[p] > ctx.now();
   function pickEngine(st, post, have) {
     const first = engineFor(st, post.planned_engine || post.engine).name;
     const chain = [first, ...(((st.content.fallbacks || {})[first]) || FALLBACK[first] || []).filter(n => ENGINES[n] && !ENGINES[n].own_voice)];   // an own-voice engine runs only when chosen directly
-    const ok = n => { const e = ENGINES[n]; return e.provider === 'heygen' ? have.heygen : e.provider === 'higgsfield' ? have.higgsfield : have.fal; };
+    const ok = n => { const e = ENGINES[n]; if (accountDown(e.provider)) return false; return e.provider === 'heygen' ? have.heygen : e.provider === 'higgsfield' ? have.higgsfield : have.fal; };
     const usable = chain.filter(ok);
     if (!usable.length) return null;
     if (post.bakeoff) return usable[0] === first ? engineFor(st, first) : null;   // a side-by-side test must use the engine it is testing
@@ -372,6 +377,7 @@ module.exports = (r, ctx) => {
         if (cap && (await premiumSpentToday()) >= cap) return { started, finished, stopped: 'daily premium video budget reached' };
         const e = pickEngine(st, post, { fal: !!key, heygen: !!hg, higgsfield: !!hf });
         if (!e) throw new Error('no video engine connected (HeyGen, fal.ai or Higgsfield)');
+        post.attempt_engine = e.name;
         if (post.glitch_switch && ctx.notify) { const g = post.glitch_switch, r = ENGINE_GLITCH[g.from]; await ctx.notify('alert', `Videos: switched from ${g.from} to ${g.to}`, `${g.from} had glitches in ${Math.round(r.rate * r.n)} of its last ${r.n} checked videos.`, { key: `glitch-switch:${g.from}:${ctx.now().slice(0, 10)}` }); }
         if (!st.persona.image_media_id) throw new Error('character image missing');
         const est = Math.round((st.content.seconds || 15) * e.cents_per_sec + (e.sync_cents_per_sec ? (st.content.seconds || 15) * e.sync_cents_per_sec : 0) + sceneCents());
@@ -550,6 +556,14 @@ module.exports = (r, ctx) => {
   }
 
   async function failPost(post, error) {
+    const eng = ENGINES[post.attempt_engine] || ENGINES[post.engine] || ENGINES[post.planned_engine];
+    if (eng && BROKE.test(String(error))) {   // the account is empty: not this video's fault, so it doesn't use up a try
+      const first = !accountDown(eng.provider);
+      ACCOUNT_DOWN[eng.provider] = new Date(Date.parse(ctx.now()) + 12 * 3600e3).toISOString();
+      if (first && ctx.notify) await ctx.notify('alert', `${eng.provider} is out of balance: videos switched to the next engine`, `Last error: ${L.str(error, 200)}. Top it up to use it again; until then the backup engine makes her videos.`, { key: `broke:${eng.provider}:${ctx.now().slice(0, 10)}` });
+      await store.update(OFFICE, 'posts', post.id, { status: 'queued_render', error, errors: [...(post.errors || []), { at: ctx.now(), engine: post.attempt_engine || post.engine || null, error: L.str(error, 300) }].slice(-6) });
+      return;
+    }
     const tries = (post.tries || 0) + 1;
     const errors = [...(post.errors || []), { at: ctx.now(), engine: post.engine || post.planned_engine || null, error: L.str(error, 300) }].slice(-6);
     const max = post.bakeoff ? 2 : 4;
@@ -1059,5 +1073,5 @@ module.exports = (r, ctx) => {
   r.get('/admin/studio/glitches', async () => ({ ...(await refreshGuard()), log: await store.find(OFFICE, 'glitch_log', {}, { limit: 100 }) }), 'admin');
   r.get('/admin/studio/engaged', async () => store.find(OFFICE, 'ig_engaged', {}, { limit: 200 }), 'admin');
 
-  return { engineBoard, engineLines, refreshGuard, logGlitch, createPosts, renderQueue, writePosts, chunks, settings, saveSettings: save, analyze, fetchMetrics, pickEngine, engage, dmReplies, tick };
+  return { engineBoard, engineLines, refreshGuard, logGlitch, createPosts, renderQueue, writePosts, chunks, settings, saveSettings: save, analyze, fetchMetrics, pickEngine, failPost, engage, dmReplies, tick };
 };

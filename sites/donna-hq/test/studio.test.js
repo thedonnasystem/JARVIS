@@ -423,3 +423,20 @@ test('best video maker: ranked by the owner\'s approvals, then glitches, engagem
     assert.equal(b2.engines[0].engine, 'omnihuman'); assert.equal(b2.engines[0].rating, 9); assert.match(rep, /• OmniHuman[^\n]*approved 1\/3/);
   } finally { await t.close(); }
 });
+
+test('a video account out of money (fal "Exhausted balance") is skipped: the next engine (HeyGen) makes the video, the try is not used up, owner told once', async () => {
+  const t = await boot({ HEYGEN_API_KEY: 'hg', FAL_KEY: 'fk', ELEVENLABS_API_KEY: 'xi', COMFYUI_SELFHOST_URL: '' });
+  try {
+    const st = t.api.ctx.store, S = t.api.ctx.mod.studio;
+    const st0 = await S.settings();
+    const p = await st.insert('donna', 'posts', { hook: 'h', planned_engine: 'hero_veo', status: 'queued_render', tries: 0 });
+    assert.notEqual(S.pickEngine(st0, { ...p }, { fal: true, heygen: true, higgsfield: false }).name, 'heygen', 'fal first while it works');
+    await S.failPost({ ...p, attempt_engine: 'hero_veo' }, 'HTTP 403: User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing.');
+    const after = await st.get('donna', 'posts', p.id);
+    assert.equal(after.status, 'queued_render'); assert.equal(after.tries || 0, 0, 'an empty account does not use up a try');
+    assert.equal(S.pickEngine(st0, { ...after }, { fal: true, heygen: true, higgsfield: false }).name, 'heygen');
+    await S.failPost({ ...after, attempt_engine: 'omnihuman' }, 'HTTP 403: User is locked. Reason: Exhausted balance.');
+    const inbox = (await st.find('donna', 'office_inbox', {})).filter(x => /out of balance/.test(x.title));
+    assert.equal(inbox.length, 1, 'owner told once');
+  } finally { await t.close(); }
+});
