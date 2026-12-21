@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Joseph report filler
 // @description  Fills the savings calculator with the details Joseph collected. Open it from the Fill link in Joseph's text.
-// @version      1.0
+// @version      1.1
 // @match        https://energyaffordabilityservices.com/calculators/savings-report/*
 // @run-at       document-idle
 // @grant        none
@@ -29,7 +29,10 @@
 
   const inSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
   const selSet = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
-  const done = new Set(); const missed = new Set();
+  const missed = new Set(); const touched = new WeakSet();
+  // Anything you type yourself is left alone.
+  document.addEventListener("input", e => { if (e.isTrusted) touched.add(e.target); }, true);
+  document.addEventListener("change", e => { if (e.isTrusted) touched.add(e.target); }, true);
   let data = null;
 
   function put(el, v) {
@@ -53,10 +56,13 @@
     for (const [k, v] of Object.entries(data)) {
       if (v === null || v === undefined || v === "" || typeof v === "object") continue;
       const el = document.getElementById("s-" + k);
-      if (!el || done.has(el)) continue;
-      if (put(el, v)) { done.add(el); missed.delete(k); } else missed.add(k);
+      if (!el || touched.has(el)) continue;
+      // Re-check every pass: the page can reset fields while it finishes loading.
+      if (el.tagName === "SELECT") { const w = String(v).toLowerCase(); const cur = el.options[el.selectedIndex]; if (cur && (cur.value.toLowerCase() === w || cur.text.trim().toLowerCase() === w)) { missed.delete(k); continue; } }
+      else if (el.value === String(v)) { missed.delete(k); continue; }
+      if (put(el, v)) missed.delete(k); else missed.add(k);
     }
-    const a = document.getElementById("s-address"); if (a) a.blur();
+    const a = document.getElementById("s-address"); if (a && document.activeElement === a) a.blur();
     say(missed.size
       ? "Joseph report " + code + ": filled, but check these by hand: " + [...missed].join(", ")
       : "Joseph report " + code + ": filled. Check each step, tap Continue, then Create my savings report.", missed.size > 0);
@@ -93,6 +99,7 @@
       data = j.fill;
       const form = document.querySelector("form"); if (form) form.scrollIntoView({ block: "start" });
       fillStep();
+      let n = 0; const iv = setInterval(() => { fillStep(); if (++n > 60) clearInterval(iv); }, 500);
       let t; new MutationObserver(() => { clearTimeout(t); t = setTimeout(fillStep, 250); }).observe(document.body, { childList: true, subtree: true });
     })
     .catch(() => say("Could not reach Joseph's server. Fill this one by hand.", true));
