@@ -229,6 +229,10 @@ VIEWS.joseph=async()=>{
       <div class="card kpi"><div class="v">${t.talked||0}</div><div class="l">people talked</div></div>
       <div class="card kpi"><div class="v">${mins(t.seconds)}</div><div class="l">talk time</div></div>
       <div class="card kpi"><div class="v">${t.sales||0}</div><div class="l">sales today (${s.salesAllTime} all time)</div></div></div>
+    ${Object.keys(s.byAgent||{}).length?`<h2>Joseph A vs Joseph B (today)</h2><div class="kpis">${Object.entries(s.byAgent).sort().map(([k,a])=>{const t=a.today||{},L=a.leads||{},line=(s.numbers.find(n=>n.id===a.phoneNumberId)||{});return `<div class="card"><div class="row"><b class="sp">Joseph ${esc(k)}</b><span class="tag gold">${esc((a.model||'').replace('claude-','').replace(/-/g,' '))}</span></div>
+      <div class="mute small">${esc(line.number||'')}</div>
+      <div class="small" style="margin-top:8px;line-height:1.7">Calls: <b>${t.calls||0}</b><br>Talked: <b>${t.talked||0}</b><br>Avg talk: <b>${mins(t.avg_talk)}</b><br>Stayed past 30s (all time): <b>${a.past30||0}</b><br>Sales (all time): <b>${a.sales||0}</b><br>Spent today: <b>$${(+t.cost||0).toFixed(2)}</b><br>Leads left: <b>${L.queued||0}</b></div>
+      <div style="margin-top:8px"><button class="b sm" onclick="jTest('${esc(k)}')">Call me as ${esc(k)}</button></div></div>`}).join('')}</div>`:''}
     <h2>Spending</h2>${(()=>{const p=s.spend||{},usd=v=>'$'+(+v||0).toFixed(2),per=(a,b)=>b?usd(a/b):'-';return `<div class="kpis">
       <div class="card kpi"><div class="v">${usd(p.today)}</div><div class="l">today</div></div>
       <div class="card kpi"><div class="v">${usd(p.week)}</div><div class="l">last 7 days</div></div>
@@ -263,7 +267,7 @@ VIEWS.joseph=async()=>{
 };
 function jCfg(){return{phoneNumberIds:[...document.querySelectorAll('.jline:checked')].map(x=>x.value),concurrency:+($('#jconc')||{value:1}).value}}
 async function jStart(){const c=jCfg();if(!c.phoneNumberIds.length)return toast('Tick at least one line first');if(!confirm('Start dialing? Joseph calls the waiting leads during calling hours.'))return;await act(()=>jx('POST','/hq/dial',{...c,running:true}),'Joseph is on')}
-async function jTest(){if(!confirm('Joseph will call your phone now as a test, the same way he calls a homeowner.'))return;const r=await act(()=>jx('POST','/hq/testcall',{}));if(r&&r.ok)toast('Calling you now');else if(r)toast(r.error||'Could not call')}
+async function jTest(agent){if(!confirm('Joseph'+(agent?' '+agent:'')+' will call your phone now as a test, the same way he calls a homeowner.'))return;const r=await act(()=>jx('POST','/hq/testcall',agent?{agent}:{}));if(r&&r.ok)toast('Calling you now');else if(r)toast(r.error||'Could not call')}
 async function jOpenCall(id,force){const el=document.getElementById('jc_'+id);if(!el)return;if(el.innerHTML&&!force&&jOpen===id){el.innerHTML='';jOpen='';return}jOpen=id;el.innerHTML='<div class="mute small" style="margin-top:8px">Loading…</div>';
   try{const c=await jx('GET','/call/'+encodeURIComponent(id));
     el.innerHTML=`<div style="margin-top:10px" onclick="event.stopPropagation()"><button class="b sm" id="ja_${esc(id)}" onclick="jPlay('${esc(id)}')">Play recording</button><audio id="jau_${esc(id)}" controls style="width:100%;margin-top:8px;display:none"></audio>
