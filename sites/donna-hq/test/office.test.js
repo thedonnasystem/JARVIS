@@ -231,3 +231,18 @@ test('auto mode never posts a video that failed the visual check', async () => {
   assert.strictEqual(a.status, 'pending');
   await t.close();
 });
+
+test('approved emails wait for the mailing address, then send', async () => {
+  const t = await boot();
+  try {
+    const a = await t.api.ctx.officeQueue('outreach_email', { to: 'a@x.example', subject: 's', body: 'b' });
+    await t.api.ctx.store.update('donna', 'approvals', a.id, { status: 'approved_waiting', decided_at: '2026-12-08T14:00:00.000Z' });
+    await t.api.ctx.mod.office.tick();
+    await t.api.ctx.store.update('donna', 'office_state', (await t.api.ctx.store.find('donna', 'office_state', {}))[0]?.id, { flags: { launched: 'x' } });
+    await t.api.ctx.mod.office.tick();
+    assert.equal(emails(t.w).filter(e => e.subject === 's').length, 0);
+    await t.api.ctx.officeSaveSettings({ sender: { name: 'Donna', company: 'Donna.AI', address: 'PO Box 1, Ottawa' } });
+    await t.api.ctx.mod.office.tick();
+    assert.equal(emails(t.w).filter(e => e.subject === 's').length, 1);
+  } finally { await t.close(); }
+});

@@ -490,6 +490,18 @@ module.exports = (r, ctx) => {
     await logRun(name, JSON.stringify(out), { status: out.error ? 'error' : out.skipped || out.stopped ? 'skipped' : 'done' });
     return out;
   }
+  // Emails the owner already approved but that could not go yet (no mailing address / email not connected): send them
+  // once that is fixed, a few per tick, inside the daily limit.
+  async function sendApproved() {
+    const st = await settings(); if (!st.sender.address) return 0;
+    const sentToday = (await store.find(OFFICE, 'approvals', { status: { in: ['sent', 'auto_sent'] }, sent_day: today() }, { limit: 5000 })).filter(a => a.kind !== 'content_post').length;
+    const room = Math.min(5, (st.sending.daily_limit || 25) - sentToday); if (room <= 0) return 0;
+    const waiting = (await store.find(OFFICE, 'approvals', { status: 'approved_waiting' }, { order: 'created_at', asc: true, limit: 200 })).filter(a => a.kind !== 'content_post' && a.decided_at);
+    let sent = 0;
+    for (const a of waiting.slice(0, room)) if ((await send(a)).ok) sent++;
+    return sent;
+  }
+
   async function tick() {
     if (!(await ctx.settings(OFFICE))) return { skipped: 'no Donna business' };
     const s = await state(); const out = {};
@@ -502,6 +514,7 @@ module.exports = (r, ctx) => {
       if (last && Date.parse(ctx.now()) - Date.parse(last) < CADENCE_MIN[a] * 60000) continue;
       out[a] = await runAgent(a);
     }
+    if (launched) out.approved_emails = await sendApproved();
     return out;
   }
 
