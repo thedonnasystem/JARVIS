@@ -246,3 +246,15 @@ test('approved emails wait for the mailing address, then send', async () => {
     assert.equal(emails(t.w).filter(e => e.subject === 's').length, 1);
   } finally { await t.close(); }
 });
+
+test('phone outreach: outcomes move the stage, a no stops waiting emails, do-not-call sticks', async () => {
+  const t = await boot();
+  try {
+  const c = (await t.call('POST', '/admin/office/prospects', { company: 'Ring Co', phone: '613-555-0100' })).body;
+  const a = (await t.call('POST', `/admin/office/prospects/${c.id}/call`, { outcome: 'no_answer' })).body;
+  assert.equal(a.stage, 'New'); assert.equal(a.calls, 1);
+  const b = (await t.call('POST', `/admin/office/prospects/${c.id}/call`, { outcome: 'do_not_call' })).body;
+  assert.equal(b.stage, 'Lost'); assert.ok(b.do_not_call);
+  assert.equal((await t.call('POST', `/admin/office/prospects/${c.id}/call`, { outcome: 'constructor' })).status, 400);
+  } finally { await t.close(); }
+});

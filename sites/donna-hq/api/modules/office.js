@@ -573,7 +573,7 @@ module.exports = (r, ctx) => {
   r.post('/admin/office/run/:agent', async ({ params }) => runAgent(params.agent, true), 'admin');
   r.get('/admin/office/prospects', async ({ query }) => {
     const rows = await store.find(OFFICE, 'contacts', { tags: { has: 'prospect' }, ...(query.stage ? { stage: query.stage } : {}) }, { order: 'last_activity', limit: 1000 });
-    return rows.map(c => ({ ...L.pick(c, ['id', 'company', 'name', 'niche', 'city', 'website', 'email', 'phone', 'stage', 'score', 'fit_reason', 'personal_line', 'needs', 'emails_sent', 'replied', 'client_business', 'last_activity', 'leak_viewed_at']), leak_url: c.leak && ctx.leakLink ? ctx.leakLink(c.id) + '&preview=1' : null, leak_quotes: c.leak ? (c.leak.quotes || []).length : 0 }));
+    return rows.map(c => ({ ...L.pick(c, ['id', 'company', 'name', 'niche', 'city', 'website', 'email', 'phone', 'stage', 'score', 'fit_reason', 'personal_line', 'needs', 'emails_sent', 'replied', 'client_business', 'last_activity', 'leak_viewed_at', 'calls', 'last_call_at', 'last_call_outcome', 'do_not_call', 'unsubscribed']), leak_url: c.leak && ctx.leakLink ? ctx.leakLink(c.id) + '&preview=1' : null, leak_quotes: c.leak ? (c.leak.quotes || []).length : 0 }));
   }, 'admin');
   r.post('/admin/office/prospects', async ({ body }) => {
     L.need(body, 'company');
@@ -593,7 +593,23 @@ module.exports = (r, ctx) => {
     return store.get(OFFICE, 'contacts', c.id).then(x => x || out);
   }, 'admin');
 
-  // Talk to Donna. "remember ..." saves to her brain. Otherwise she answers from the brain + office numbers.
+  // Phone outreach: log what happened on a call. "do_not_call" is permanent and keeps them off the call list.
+  r.post('/admin/office/prospects/:id/call', async ({ params, body }) => {
+    const c = await store.get(OFFICE, 'contacts', params.id); if (!c) throw L.notFound('prospect not found');
+    const stages = { no_answer: null, talked: 'Contacted', booked: 'Demo booked', not_interested: 'Lost', do_not_call: 'Lost' };
+    if (!Object.hasOwn(stages, body.outcome)) throw L.bad('unknown outcome');
+    const patch = { calls: (c.calls || 0) + 1, last_call_at: ctx.now(), last_call_outcome: body.outcome, last_activity: ctx.now() };
+    if (stages[body.outcome]) patch.stage = stages[body.outcome];
+    if (body.outcome === 'do_not_call') patch.do_not_call = ctx.now();
+    // A real conversation or a "no" stops the automatic emails that were waiting.
+    if (body.outcome !== 'no_answer') for (const a of await store.find(OFFICE, 'approvals', { contact_id: c.id, status: { in: ['pending', 'approved_waiting'] } })) await store.update(OFFICE, 'approvals', a.id, { status: 'cancelled', error: 'phone outcome: ' + body.outcome });
+    await store.update(OFFICE, 'contacts', c.id, patch);
+    if (patch.stage && patch.stage !== c.stage) await ctx.event(OFFICE, 'contact.stage', { contact_id: c.id, from: c.stage, to: patch.stage });
+    if (body.note) await remember('fact', `${c.company}: ${L.str(body.note, 500)}`, { topic: 'prospect', source: 'owner' });
+    return store.get(OFFICE, 'contacts', c.id);
+  }, 'admin');
+
+  // Talk to Donna. "remember ..."  saves to her brain. Otherwise she answers from the brain + office numbers.
   r.post('/admin/office/chat', async ({ body }) => {
     L.need(body, 'message');
     const msg = L.str(body.message, 2000);
