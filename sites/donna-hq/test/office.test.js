@@ -147,6 +147,7 @@ test('Won -> client app created, plan, checklist, welcome email with access code
     assert.equal((await t.call('GET', `/admin/businesses/${biz.id}/plan`)).body.monthly_cents, 10000);
     const tasks = await t.api.ctx.store.find('donna', 'tasks', { business: biz.id });
     assert.ok(tasks.length >= 5);
+    assert.ok(tasks.some(x => /send the payment link/.test(x.title)), 'no Stripe here, so the owner is told to send it');
     const [w] = (await t.call('GET', '/admin/office/approvals?status=pending')).body;
     assert.equal(w.kind, 'client_welcome'); assert.match(w.body, /access code: dk_/);
     const token = w.body.match(/(dk_[A-Za-z0-9_-]+)/)[1];
@@ -221,4 +222,12 @@ test('website form (signed Netlify webhook) -> inbound lead -> inbox + reply dra
     assert.match(w.messages[0].content, /after-hours calls for a dental clinic/);
     assert.equal((await t.call('GET', '/admin/office/approvals?status=pending')).body.length, 1);
   } finally { await t.close(); }
+});
+
+test('auto mode never posts a video that failed the visual check', async () => {
+  const t = await boot();
+  await t.api.ctx.officeSaveSettings({ sending: { mode: 'auto', auto_kinds: ['content_post'] } });
+  const a = await t.api.ctx.officeQueue('content_post', { to: 'social', subject: 'x', body: 'y', meta: { qa: 'flagged' } });
+  assert.strictEqual(a.status, 'pending');
+  await t.close();
 });

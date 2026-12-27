@@ -57,6 +57,13 @@ module.exports = (r, ctx) => {
     return { ok: true, url: link.body.url };
   }
 
+  // First money from a new client. Nothing is charged: the client opens the link.
+  async function startPayment(biz) {
+    const p = await plan(biz); if (!p) return { error: 'no plan' };
+    const inv = await buildInvoice(biz, p.start_date.slice(0, 7));
+    if (inv && inv.total_cents) { if (inv.pay_url) return { url: inv.pay_url, kind: 'invoice' }; const l = await payLink(inv); return l.ok ? { url: l.url, kind: 'invoice' } : { error: l.not_connected ? 'not connected' : l.error }; }
+    const c = await cardSetup(biz); return c.ok ? { url: c.url, kind: 'card' } : { error: c.error };
+  }
   r.get('/admin/invoices', async ({ query }) => store.find(S.SYSTEM, 'invoices', query.status ? { status: query.status } : {}, { limit: 500 }), 'admin');
   r.post('/admin/businesses/:biz/invoices', async ({ params, body }) => {
     const period = body.period || ctx.now().slice(0, 7);
@@ -71,9 +78,10 @@ module.exports = (r, ctx) => {
     if (!inv) throw L.notFound(); return inv;
   }, 'admin');
   // Card on file: Stripe Checkout in setup mode. The client opens the URL and saves a card; nothing is charged.
-  r.post('/admin/businesses/:biz/card-setup', async ({ params }) => {
-    const b = await ctx.settings(params.biz); if (!b) throw L.notFound();
-    const p = await plan(params.biz) || {};
+  r.post('/admin/businesses/:biz/card-setup', async ({ params }) => cardSetup(params.biz), 'admin');
+  async function cardSetup(biz) {
+    const b = await ctx.settings(biz); if (!b) throw L.notFound();
+    const p = await plan(biz) || {};
     let cust = p.stripe_customer;
     if (!cust) {
       const c = await ctx.integrations.stripe(S.SYSTEM, 'customers', { name: b.name, ...(b.email ? { email: b.email } : {}), 'metadata[business]': b.id });
@@ -82,8 +90,8 @@ module.exports = (r, ctx) => {
     }
     const base = (ctx.env.PUBLIC_URL || '').replace(/\/+$/, '') || 'https://donna-hq-production.up.railway.app';
     const s = await ctx.integrations.stripe(S.SYSTEM, 'checkout/sessions', { mode: 'setup', customer: cust, currency: p.currency || 'cad', 'payment_method_types[0]': 'card', success_url: base + '/?card=saved', cancel_url: base + '/?card=cancelled' });
-    return s.ok ? { ok: true, url: s.body.url } : { ok: false, error: s.error };
-  }, 'admin');
+    return s.ok ? { ok: true, url: s.body.url } : { ok: false, error: s.not_connected ? 'stripe not connected' : s.error };
+  }
   r.get('/b/:biz/billing', async ({ params }) => {
     const p = await plan(params.biz);
     const invoices = (await store.find(S.SYSTEM, 'invoices', { business: params.biz }, { limit: 24 })).map(i => L.pick(i, ['id', 'period', 'lines', 'total_cents', 'currency', 'status', 'due_date', 'pay_url']));
@@ -123,5 +131,5 @@ module.exports = (r, ctx) => {
     }
     return { invoices: created, overdue };
   }
-  return { tick, buildInvoice, plan };
+  return { tick, buildInvoice, plan, startPayment };
 };

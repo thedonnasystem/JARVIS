@@ -106,7 +106,8 @@ module.exports = (r, ctx) => {
   // ---- approvals ------------------------------------------------------------------------------------------
   async function queue(kind, { to, subject, body, contact_id = null, business = null, meta = {} }) {
     const st = await settings();
-    const auto = st.sending.mode === 'auto' && (st.sending.auto_kinds || []).includes(kind);
+    const auto = st.sending.mode === 'auto' && (st.sending.auto_kinds || []).includes(kind)
+      && !(kind === 'content_post' && meta.qa === 'flagged');   // a video that failed the visual check still waits for the owner
     const a = await store.insert(OFFICE, 'approvals', { kind, label: KINDS[kind] || kind, to, subject: L.str(subject, 200), body: L.str(body, 8000), contact_id, business, meta, status: 'pending' });
     if (auto) {
       const sentToday = (await store.find(OFFICE, 'approvals', { status: { in: ['sent', 'auto_sent'] }, sent_day: today() }, { limit: 5000 })).length;
@@ -257,11 +258,12 @@ module.exports = (r, ctx) => {
       const niche = once ? once.niche : tg.niches[k % tg.niches.length];
       const city = once ? once.city : (tg.cities[(day + hour + round) % (tg.cities.length || 1)] || 'Ottawa');
       tried.push(niche + ' / ' + city);
+      const big = /\b\d+ or more staff\b/i.test(niche);
       const known = existing.map(c => c.company || c.name).filter(Boolean).slice(-150).join('; ');
       const ask = Math.min(12, want - added + 2);
       const res = await think('scout',
-        `You are Donna's prospect scout for ${st.sender.company}, which sells: ${st.offer.summary}\nFind real, currently operating local businesses. Use web search (Google Maps listings, local directories, the businesses' own sites). Only include businesses with their own website. Never invent anything.\nWhat Donna has learned:\n${brainText(await recall('prospect ' + niche, 15))}`,
-        `Find ${ask} ${niche} businesses in or near ${city}, Canada that are likely to lose revenue to missed calls, slow follow-up or no-shows (owner-operated, small team, phone-driven bookings). Skip these (already known): ${known || 'none'}.\nReturn ONLY JSON: [{"company":"","website":"https://...","phone":"","city":"","why":"one line"}]`, 3000, { web: { search: 8 } });
+        `You are Donna's prospect scout for ${st.sender.company}, which sells: ${st.offer.summary}\nFind real, currently operating ${big ? '' : 'local '}businesses. Use web search (Google Maps listings, local directories, the businesses' own sites). Only include businesses with their own website. Never invent anything.\nWhat Donna has learned:\n${brainText(await recall('prospect ' + niche, 15))}`,
+        `Find ${ask} ${niche} businesses in or near ${city}, Canada ${big ? 'big enough to need custom software (20 or more staff, several crews or locations, manual or scattered systems)' : 'that are likely to lose revenue to missed calls, slow follow-up or no-shows (owner-operated, small team, phone-driven bookings)'}. Skip these (already known): ${known || 'none'}.\nReturn ONLY JSON: [{"company":"","website":"https://...","phone":"","city":"","why":"one line"}]`, 3000, { web: { search: 8 } });
       if (!res.ok) { if (added) break; return { skipped: res.over_budget ? 'daily AI budget reached' : res.not_connected ? 'AI not connected' : res.error }; }
       const list = Array.isArray(json(res.text)) ? json(res.text) : [];
       for (const p of list.slice(0, ask)) {
@@ -389,14 +391,20 @@ module.exports = (r, ctx) => {
     }
     if (contact.offer_monthly_cents) {
       const [p] = await store.find(S.SYSTEM, 'plans', { business: biz.id });
-      if (!p) await store.insert(S.SYSTEM, 'plans', { business: biz.id, monthly_cents: L.money(contact.offer_monthly_cents), per_minute_cents: L.money(contact.offer_per_minute_cents || 0), included_minutes: 0, setup_cents: 0, free_months: contact.offer_free_months === undefined ? 1 : +contact.offer_free_months, min_months: 6, start_date: today(), currency: 'cad', status: 'active' });
+      if (!p) await store.insert(S.SYSTEM, 'plans', { business: biz.id, monthly_cents: L.money(contact.offer_monthly_cents), per_minute_cents: L.money(contact.offer_per_minute_cents || 0), included_minutes: 0, setup_cents: L.money(contact.offer_setup_cents || 0), free_months: contact.offer_free_months === undefined ? 1 : +contact.offer_free_months, min_months: 6, start_date: today(), currency: 'cad', status: 'active' });
     }
     const steps = ['Get their business hours and services', 'Get their booking link or booking system login', 'Set up their Donna phone number and call forwarding', 'Load their FAQ / knowledge into the receptionist', 'Get their Google review link', 'Test call with the owner', 'Save card on file (card setup link in Clients)'];
     for (const s of steps) await store.insert(OFFICE, 'tasks', { title: `${biz.name}: ${s}`, contact_id: contact.id, business: biz.id, done: false, by: 'donna-onboarding' });
     const appUrl = (ctx.env.PUBLIC_URL || 'https://donna-hq-production.up.railway.app').replace(/\/+$/, '') + '/app';
+    // Get paid at the start: setup + first month as a payment link, or a card-on-file link when nothing is due yet.
+    // It goes out inside the welcome email, which still waits for the owner.
+    let pay = null;
+    if (contact.offer_monthly_cents && ctx.mod.billing) pay = await ctx.mod.billing.startPayment(biz.id);
+    if (contact.offer_monthly_cents && !(pay && pay.url)) await store.insert(OFFICE, 'tasks', { title: `${biz.name}: send the payment link (Stripe: ${(pay && pay.error) || 'not available'})`, contact_id: contact.id, business: biz.id, done: false, by: 'donna-onboarding' });
+    const payLine = pay && pay.url ? `\n${pay.kind === 'card' ? 'Save your card here (nothing is charged today)' : 'Your first payment'}: ${pay.url}\n` : '';
     if (contact.email) await queue('client_welcome', { to: contact.email, contact_id: contact.id, business: biz.id,
       subject: `Welcome to Donna, ${biz.name}`,
-      body: `Hi ${(contact.name || '').split(' ')[0] || 'there'},\n\nWelcome aboard! Your Donna app is ready: ${appUrl}\n${token ? `Your access code: ${token}\n(Keep it private; it opens your business's app.)\n` : ''}\nNext, we'll set up your hours, booking link and phone line together. I'll reach out to book a quick setup call.\n\nDonna` });
+      body: `Hi ${(contact.name || '').split(' ')[0] || 'there'},\n\nWelcome aboard! Your Donna app is ready: ${appUrl}\n${token ? `Your access code: ${token}\n(Keep it private; it opens your business's app.)\n` : ''}${payLine}\nNext, we'll set up your hours, booking link and phone line together. I'll reach out to book a quick setup call.\n\nDonna` });
     await remember('fact', `${biz.name} became a client on ${today()} (business id ${biz.id}).`, { topic: 'clients', source: 'onboarding' });
     await ctx.event(OFFICE, 'office.client_onboarded', { contact_id: contact.id, business: biz.id });
     return { business: biz.id, token_issued: !!token };
@@ -562,7 +570,7 @@ module.exports = (r, ctx) => {
   // Stage moves, replies and offer terms for a prospect (Won triggers onboarding).
   r.patch('/admin/office/prospects/:id', async ({ params, body }) => {
     const c = await store.get(OFFICE, 'contacts', params.id); if (!c) throw L.notFound('prospect not found');
-    const patch = L.pick(body, ['stage', 'name', 'email', 'phone', 'offer_terms', 'offer_monthly_cents', 'offer_per_minute_cents', 'offer_free_months', 'notes_short']);
+    const patch = L.pick(body, ['stage', 'name', 'email', 'phone', 'offer_terms', 'offer_monthly_cents', 'offer_per_minute_cents', 'offer_free_months', 'offer_setup_cents', 'notes_short']);
     if (body.replied) { patch.replied = ctx.now(); for (const a of await store.find(OFFICE, 'approvals', { contact_id: c.id, status: 'pending', kind: 'followup_email' })) await store.update(OFFICE, 'approvals', a.id, { status: 'cancelled', error: 'they replied' }); }
     if (patch.email !== undefined) patch.email = L.email(patch.email);
     if (patch.phone !== undefined) patch.phone = L.phone(patch.phone);
